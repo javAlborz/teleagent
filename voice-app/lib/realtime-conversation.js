@@ -47,7 +47,7 @@ function buildToolAudit({ call = {}, args = {}, output = {}, durationMs = 0 } = 
     try { routeArgs = JSON.parse(args.arguments_json); } catch { routeArgs = {}; }
   }
   const routeActions = new Set(['respond', 'clarify_owner_request', 'propose_owner_message',
-    'execute_owner_plan', 'list_owner_sessions', 'inspect_owner_session', 'request_owner_instruction',
+    'execute_owner_plan', 'list_agent_windows', 'list_owner_sessions', 'inspect_owner_session', 'request_owner_instruction',
     'get_owner_reply', 'get_owner_instruction', 'end_call']);
   const scope = [];
   for (const [key, value] of Object.entries(args || {})) {

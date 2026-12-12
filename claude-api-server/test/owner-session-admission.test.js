@@ -30,3 +30,12 @@ test('host admission uses accumulated owner memory, whole-host pressure and disk
   assert.throws(() => assertOwnerHostHeadroom({ ...f.options, statfs: () => ({ bavail: 1, bsize: 4096 }) }),
     { code: 'OWNER_HOST_DISK_PRESSURE' });
 });
+
+test('metadata tolerates CPU saturation alone and fails closed under memory pressure', () => {
+  const {values,options} = fixture();
+  values['/proc/pressure/cpu'] = 'some avg10=97.00 avg60=2.00';
+  assert.throws(() => assertOwnerHostHeadroom(options),{code:'OWNER_HOST_RESOURCE_PRESSURE'});
+  assert.equal(assertOwnerHostHeadroom({...options,metadataOnly:true}).admitted,true);
+  values['/proc/pressure/memory'] = 'some avg10=10.00 avg60=2.00';
+  assert.throws(() => assertOwnerHostHeadroom({...options,metadataOnly:true}),{code:'OWNER_HOST_RESOURCE_PRESSURE'});
+});

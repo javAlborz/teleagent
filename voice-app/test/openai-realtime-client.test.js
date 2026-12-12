@@ -1370,7 +1370,7 @@ const ownerCapabilities = {...require('./controller-capabilities-fixture').READY
 
 test('personal-session MVP advertises only conversation and existing-session actions', () => {
   assert.deepEqual(buildRealtimeRouterTool(['codex-sol'],ownerCapabilities).parameters.properties.action.enum,
-    ['respond','list_owner_sessions','inspect_owner_session','request_owner_instruction','get_owner_reply',
+    ['respond','list_agent_windows','list_owner_sessions','inspect_owner_session','request_owner_instruction','get_owner_reply',
       'get_owner_instruction','end_call','clarify_owner_request','propose_owner_message','execute_owner_plan']);
 });
 
@@ -1824,4 +1824,40 @@ for (const termination of ['interrupt', 'close']) test(`a ${termination} during 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(decisions, 0); assert.equal(actions, 0);
   assert.deepEqual(client.ownerSessionLabels, []);
+});
+
+test('picker voice action ignores model-supplied recipients and never issues a native action', async t => {
+  const calls = [];
+  const client = await createConnectedClient({capabilities:{controllerAvailable:true,
+    conversationMode:'owner_sessions',ownerSessionsAvailable:true,managedExecutionAvailable:false},
+    toolHandler:async (name,args) => {
+      calls.push([name,args]);
+      return {success:true,result:{query:{window_filter:'attention'},total:1,unknown:0,
+        windows:[{name:'Lab',groups:['Test'],split:false,panes:[{agent:'pi',flags:{waiting:true,working:false,unread:false}}]}]}};
+    }});
+  t.after(() => client.close());
+  client.prepareCallerTurn('What needs my attention?');
+  await client._handleResponseDone({output:[{type:'function_call',name:'route_turn',call_id:'test',
+    arguments:JSON.stringify({action:'list_agent_windows',window_filter:'attention',selected_sessions:['wrong'],
+      session_label:'also wrong',message:'do not send'})}]});
+  assert.deepEqual(calls,[['list_agent_windows',{window_filter:'attention'}]]);
+  assert.match(client.nextVerifiedSpeech.text,/Lab, Test, pi waiting/);
+  assert.equal(client.focusedOwnerSession,null);
+  assert.deepEqual(client.ownerTaskMemory.value.selected_sessions,[]);
+  assert.deepEqual(client.ownerTaskMemory.value.tasks,[]);
+});
+
+test('after a window query a pronoun cannot read from an old selection or target a plan',async t => {
+  const client = await createConnectedClient({capabilities:{controllerAvailable:true,
+    conversationMode:'owner_sessions',ownerSessionsAvailable:true},ownerSessionLabels:['Lab A']});
+  t.after(() => client.close());
+  client.ownerWindowNeedsTarget = true;
+  client.prepareCallerTurn('Read its reply.');
+  assert.equal(client._namedAfterWindow('Tell it to check Lab A.',{session_label:'Lab A',message:'check Lab A'}),false);
+  assert.equal(client._namedAfterWindow('Read the reply from Lab A.',{session_label:'Lab A'}),true);
+  assert.equal(client._namedAfterWindow('Read the reply from Lab A.',{session_label:'Lab'}),false);
+  const handled = await client._handleToolCall({type:'function_call',name:'route_turn',call_id:'test',
+    arguments:JSON.stringify({action:'inspect_owner_session',session_label:'Lab A',history:true})});
+  assert.equal(handled.output.code,'OWNER_TARGET_CLARIFICATION_REQUIRED');
+  assert.deepEqual(client.ownerTaskMemory.value.tasks,[]);
 });

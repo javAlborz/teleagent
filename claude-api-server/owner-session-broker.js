@@ -5,7 +5,7 @@ const { OwnerClaudeClient } = require('./owner-claude-client');
 const { inspectOwnerSession, requestPlan, deliverOwnerSession, hash } = require('./owner-session-delivery');
 const { sessionError } = require('./owner-session-endpoint');
 const { exact } = require('./owner-session-catalog');
-const { readTmuxGroups } = require('./owner-tmux-groups');
+const { readTmuxGroups, readWindows } = require('./owner-tmux-groups');
 const { collectInventory } = require('./owner-session-inventory');
 
 function nativeClient(entry) {
@@ -18,17 +18,51 @@ function nativeClient(entry) {
 // one admission slot. Its service must also hold an exclusive lifetime lock.
 class OwnerSessionBroker {
   constructor({ catalog, store, authority, clientFactory = nativeClient, assertAdmission = null, assertBoundary = null,
-    nativePermissions = false, topology = readTmuxGroups }) {
+    nativePermissions = false, topology = readTmuxGroups, windows = readWindows, reloadCatalog = null }) {
     this.catalog = catalog; this.store = store; this.authority = authority;
     this.assertBoundary = assertBoundary;
     this.nativePermissions = nativePermissions === true;
     this.topology = topology;
+    this.readWindows = windows;
+    this.reloadCatalog = reloadCatalog;
+    this.bindings = new Map();
+    if (reloadCatalog) this.rememberCatalog(catalog, true);
     this.clientFactory = clientFactory; this.assertAdmission = assertAdmission; this.busy = false; this.closing = false;
+  }
+  // Only a root-published catalog can change enrollment. Never switch while a
+  // request holds the slot. Its existing assertCurrent checks still fail on drift.
+  rememberCatalog(next, initial = false) {
+    const {ownerUid, excludedRoots, sessions} = next.catalog;
+    if (ownerUid !== this.catalog.catalog.ownerUid || hash(excludedRoots) !== hash(this.catalog.catalog.excludedRoots)) {
+      throw sessionError('OWNER_CATALOG_CHANGED');
+    }
+    const proposed = new Map(this.bindings);
+    for (const {id, provider, sessionId, cwd} of sessions) {
+      const binding = hash({provider, sessionId, cwd});
+      if (proposed.has(id) ? proposed.get(id) !== binding :
+        !initial && id !== 'os_' + sessionId.replaceAll('-', '')) throw sessionError('OWNER_CATALOG_CHANGED');
+      proposed.set(id, binding);
+    }
+    if (proposed.size > 4096) throw sessionError('OWNER_CATALOG_CHANGED');
+    next.assertCurrent();
+    this.bindings = proposed;
+    this.catalog = next;
+  }
+  refreshCatalog() {
+    if (!this.reloadCatalog || this.busy) return;
+    try { this.catalog.assertCurrent(); }
+    catch (error) {
+      if (error.code !== 'OWNER_CATALOG_CHANGED') throw error;
+      if (this.closing || this.store.isLocked()) throw sessionError('OWNER_BROKER_UNAVAILABLE');
+      this.assertBoundary();
+      this.rememberCatalog(this.reloadCatalog());
+    }
   }
   async serial(work) {
     if (this.closing) throw sessionError('OWNER_BROKER_CLOSING');
     if (this.store.isLocked()) throw sessionError('OWNER_SESSION_PANIC_LOCKED');
     if (this.busy) throw sessionError('OWNER_BROKER_BUSY');
+    this.refreshCatalog();
     this.busy = true;
     try { return await work(); } finally { this.busy = false; }
   }
@@ -53,16 +87,26 @@ class OwnerSessionBroker {
     if (this.closing || !this.authority || typeof this.assertBoundary !== 'function' || this.store.isLocked()) {
       throw sessionError('OWNER_BROKER_UNAVAILABLE');
     }
-    this.assertBoundary(); this.catalog.assertCurrent();
+    this.assertBoundary(); this.refreshCatalog(); this.catalog.assertCurrent();
     return { ready: true, epoch: this.authority.epoch, protocol: 'independent-pbx-owner-v1',
+      ...(this.reloadCatalog ? {catalogReload: 'between-requests-v1', catalogDigest: this.catalog.digest} : {}),
       deliveryPolicy: this.nativePermissions ? 'native-session-permissions-v1' : 'pbx-approval-v1' };
   }
   list() {
     // Inventory is enrollment, not a claim that every session is still running.
+    this.refreshCatalog();
     return this.catalog.entries().map(({ id, label, provider }) => ({ id, label, provider,
       availability: 'unchecked' }));
   }
   context() { return this.inventory({ sampleActivity: false }); }
+  windows() {
+    return this.serial(async () => {
+      this.health();
+      const snapshot = await this.readWindows(this.catalog.catalog);
+      this.health();
+      return snapshot;
+    });
+  }
   inventory({ sampleActivity = true } = {}) {
     return this.serial(async () => {
       const entries = this.catalog.entries();

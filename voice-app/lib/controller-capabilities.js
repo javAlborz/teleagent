@@ -31,6 +31,7 @@ function unavailableCapabilities(code) {
 }
 
 const TOOL_CAPABILITIES = Object.freeze({
+  list_agent_windows: 'windows',
   list_owner_sessions: 'owner',
   inspect_owner_session: 'owner',
   request_owner_instruction: 'owner',
@@ -87,6 +88,9 @@ function isToolAvailable(name, capabilities = UNAVAILABLE) {
   const worker = controller && capabilities?.workerInspectionAvailable === true;
   const managed = controller && capabilities?.managedExecutionAvailable === true;
   switch (toolCapability(name)) {
+    case 'windows': return controller && isOwnerSessionConversation(capabilities) &&
+      (capabilities.ownerSessionsAvailable === true || (capabilities.ownerSessionsAvailable === false &&
+        capabilities.reasonCode === 'OWNER_HOST_RESOURCE_PRESSURE'));
     case 'owner': return controller && capabilities?.ownerSessionsAvailable === true;
     case 'local':
     case 'composite': return true;

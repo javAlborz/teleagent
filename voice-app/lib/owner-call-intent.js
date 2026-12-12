@@ -84,11 +84,16 @@ function ownerDialogueContext(client) {
     enrolled_labels_hint: client.ownerSessionLabels,
     session_inventory_hint: client.ownerSessionContext || null,
     last_inventory_query: client.ownerGroupInventoryQuery || null,
+    last_window_query: client.ownerWindowQuery || null,
+    require_spoken_enrolled_label: Boolean(client.ownerWindowNeedsTarget),
     task_state: client.ownerTaskMemory?.context() || null,
   };
 }
 
 const OWNER_DIALOGUE_INSTRUCTIONS = `# Task
+Use list_agent_windows for the tmux picker, agent windows, or what needs my attention (window_filter attention).
+For an overview use summary. For blocking input or approvals use waiting, for spinners or work in progress use working, for new or unseen output use unread, for every window use all. Next windows repeats last_window_query. Allow an exact tmux_group or window_name to narrow the result.
+These are display observations only. A window may have multiple agents or no enrollment. Clear means no marker. Unknown is not idle. A waiting marker cannot explain the question or grant approval. Unread does not prove a task succeeded. Never infer a recipient, history or permission from a marker or a window name. Do not select sessions on a window query. When require_spoken_enrolled_label is true, the caller must name the exact enrolled session for the next read or message. Ask which one if the caller uses a pronoun. Only a separate verified enrollment can authorize a native lookup. If personal actions are unavailable, explain this without claiming execution.
 Interpret the current caller turn using application state and return one route_turn decision. A decision may contain a complete execute_owner_plan with several actions. No narration. Use ordinary language and context; the caller need not repeat a session name or a command formula. Later caller corrections override earlier fragments.
 
 # Finding a session versus acting on it

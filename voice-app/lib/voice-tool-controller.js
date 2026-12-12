@@ -2,6 +2,7 @@
 
 const {makeOperationId} = require('./owner-task-plan');
 const {queryInventory} = require('./owner-inventory');
+const {windowQuery} = require('./owner-windows');
 const { URL } = require('node:url');
 const {
   UNAVAILABLE, isToolAvailable, readControllerCapabilities, toolCapability, unavailableResult,
@@ -101,6 +102,7 @@ class VoiceToolController {
     this.fetchImpl = fetchImpl;
     this.agentHistoryContinuation = null;
     this.targetBindings = new Map();
+    this.ownerLabelBindings = new Map();
     this.capabilities = UNAVAILABLE;
   }
 
@@ -118,7 +120,18 @@ class VoiceToolController {
       throw Object.assign(new Error('The personal-session inventory could not be verified. No instruction was sent.'),
         { code: 'OWNER_SESSION_INVENTORY_UNAVAILABLE' });
     }
+    this._rememberOwnerLabels(sessions);
     return sessions;
+  }
+
+  _rememberOwnerLabels(sessions) {
+    // A cached association can only veto an action. A fresh list remains
+    // mandatory for every label-based lookup, including after a root refresh.
+    for (const {id,label} of sessions) {
+      const key = label.toLowerCase().replace(/\s+/g,'');
+      if (!this.ownerLabelBindings.has(key)) this.ownerLabelBindings.set(key,id);
+      else if (this.ownerLabelBindings.get(key) !== id) this.ownerLabelBindings.set(key,null);
+    }
   }
 
   async ownerSessionContext({withGroups = false} = {}) {
@@ -158,7 +171,9 @@ class VoiceToolController {
       try { response = await this.agentBridge.ownerSessionAction('inventory', {}); }
       catch { /* no raw transport errors in voice output */ }
       if (response?.success !== true) return { success: false, code: 'OWNER_SESSION_INVENTORY_UNAVAILABLE' };
-      return { success: true, result: queryInventory(response.result, args) };
+      const result = queryInventory(response.result, args);
+      this._rememberOwnerLabels(result.sessions);
+      return { success: true, result };
     }
     if (args.view !== undefined || args.tmux_group !== undefined || args.active_only !== undefined) {
       return { success: false, code: 'OWNER_INVENTORY_QUERY_INVALID' };
@@ -203,6 +218,9 @@ class VoiceToolController {
       result.failure.clarification_required = true;
       result.failure.available_session_labels = [...new Set(sessions.map((entry) => entry.label))];
       return result;
+    }
+    if (this.ownerLabelBindings.get(normalized(args.session_label)) !== matches[0].id) {
+      return failure('OWNER_SESSION_TARGET_AMBIGUOUS','This label changed during the call. Choose another enrolled label.');
     }
     return { id: matches[0].id };
   }
@@ -330,6 +348,13 @@ class VoiceToolController {
       if (!['local', 'disabled'].includes(capability)) await this.refreshCapabilities();
       if (!isToolAvailable(name, this.capabilities)) return unavailableResult(name, this.capabilities);
       switch (name) {
+        case 'list_agent_windows': {
+          try {
+            const result = await this.agentBridge.ownerSessionAction('windows', {});
+            if (result?.success) return {success:true, result:windowQuery(result.result,args)};
+          } catch { /* Do not forward local metadata or transport errors. */ }
+          return {success:false, code:'OWNER_WINDOWS_UNAVAILABLE'};
+        }
         case 'list_owner_sessions':
           return this._listOwnerSessions(args);
         case 'inspect_owner_session': {

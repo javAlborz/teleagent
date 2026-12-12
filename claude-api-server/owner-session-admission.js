@@ -20,7 +20,7 @@ function pressure(text) {
 // This does not impose a daily/model allowance. It checks whole-host pressure,
 // disk reserve and the existing aggregate owner pool before admitting new work.
 // Existing personal agents keep their own permissions/account and lifetime.
-function assertOwnerHostHeadroom({ read = (name) => fs.readFileSync(name, 'utf8'),
+function assertOwnerHostHeadroom({ metadataOnly = false, read = (name) => fs.readFileSync(name, 'utf8'),
   statfs = (name) => fs.statfsSync(name) } = {}) {
   const mem = /^MemAvailable:\s+(\d+) kB$/m.exec(read('/proc/meminfo'));
   const loadText = read('/proc/loadavg').trim().split(/\s+/)[0];
@@ -41,8 +41,9 @@ function assertOwnerHostHeadroom({ read = (name) => fs.readFileSync(name, 'utf8'
     if (!Number.isSafeInteger(space.bavail) || !Number.isSafeInteger(space.bsize) ||
         space.bavail * space.bsize < 2 * GiB) throw sessionError('OWNER_HOST_DISK_PRESSURE');
   }
-  if (available < 2 * GiB || load > 8 || pressure(read('/proc/pressure/memory')) > 1 ||
-      pressure(read('/proc/pressure/cpu')) > 50 || memoryMax - memoryCurrent < GiB ||
+  const cpuBusy = pressure(read('/proc/pressure/cpu')) > 50 || load > 8;
+  if (available < 2 * GiB || (!metadataOnly && cpuBusy) || pressure(read('/proc/pressure/memory')) > 1 ||
+      memoryMax - memoryCurrent < GiB ||
       tasksMax - tasksCurrent < 128) throw sessionError('OWNER_HOST_RESOURCE_PRESSURE');
   return { admitted: true };
 }

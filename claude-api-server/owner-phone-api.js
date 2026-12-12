@@ -7,9 +7,16 @@ const { canonicalizeTargetSessionMessage } = require('../lib/target-session-mess
 
 // The ordinary voice bearer can request a canonical approval, never submit
 // evidence, a capability, an endpoint, or a native session identifier.
-function createOwnerPhoneApi({ broker, coordinator, assertUnlocked }) {
+function createOwnerPhoneApi({ broker, coordinator, assertUnlocked, assertWindowRead = assertUnlocked }) {
   return Object.freeze({
     async handle(action, body) {
+      if (action === 'windows') {
+        exact(body, []);
+        assertWindowRead(); coordinator.store.assertUnlocked();
+        const snapshot = await broker.windows();
+        assertWindowRead(); coordinator.store.assertUnlocked();
+        return snapshot;
+      }
       assertUnlocked(); coordinator.store.assertUnlocked();
       if (action === 'context') {
         exact(body, []);
@@ -70,7 +77,7 @@ function createOwnerPhoneApi({ broker, coordinator, assertUnlocked }) {
 }
 
 function installOwnerPhoneRoutes(app, getRuntime) {
-  for (const action of ['list', 'inventory', 'context', 'inspect', 'request', 'status', 'reply', 'cancel']) {
+  for (const action of ['list', 'inventory', 'context', 'windows', 'inspect', 'request', 'status', 'reply', 'cancel']) {
     app.post(`/voice-control/owner/${action}`, async (req, res) => {
       try {
         const runtime = getRuntime();

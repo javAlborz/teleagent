@@ -136,4 +136,71 @@ async function readTmuxGroups(entries, { ownerUid, excludedRoots }, {
   return groupSnapshot(panes, processes, entries);
 }
 
-module.exports = { readTmuxGroups, parsePanes, groupSnapshot, resumeId, eligiblePane, codexExecutable, tmuxIdentity };
+// Window observations and conversation identities are deliberately independent.
+// The fixed format has no title, command arguments, process environment or history.
+const WINDOW_FIELDS = ['session_name', 'window_id', 'window_name', 'window_panes',
+  'pane_id', 'pane_pid', 'pane_dead', 'pane_current_command', 'pane_current_path',
+  '@ai-pane-status'];
+const AGENTS = new Set(['codex', 'claude', 'pi']);
+const invalidWindows = () => { throw sessionError('OWNER_WINDOWS_UNAVAILABLE'); };
+
+function parseWindows(text, {home, excludedRoots, now = Date.now(), realpath = fs.realpathSync}) {
+  if (typeof text !== 'string' || Buffer.byteLength(text) > 65536) invalidWindows();
+  const lines = text.replace(/\n$/, '').split('\n');
+  if (lines.length > 128) invalidWindows();
+  const windows = new Map();
+  for (const line of lines) {
+    const row = line.split('|');
+    const [group, wid, name, size, pane, pid, dead, agent, cwd, stamp] = row;
+    if (row.length !== WINDOW_FIELDS.length || /[\x00-\x1f\x7f]/.test(line) ||
+        !/^@\d+$/.test(wid) || !/^%\d+$/.test(pane) || !/^[1-9]\d*$/.test(pid) ||
+        !/^[1-9]\d{0,2}$/.test(size) || !/^[01]$/.test(dead)) invalidWindows();
+    if (!windows.has(wid)) windows.set(wid, {name, size, groups: new Set(), panes: new Map()});
+    const win = windows.get(wid);
+    // A linked window or split pane crossing a protected boundary hides the
+    // entire window, even when another view would have been eligible.
+    if (!LABEL.test(group) || !eligiblePane({name: group, cwd}, excludedRoots, home) ||
+        !(cwd === home || cwd.startsWith(home + '/dev/') || cwd.startsWith(home + '/dev2/') ||
+          cwd === home + '/dev' || cwd === home + '/dev2')) win.hidden = true;
+    if (!win.hidden) {
+      try { if (realpath(cwd) !== cwd) win.hidden = true; }
+      catch { win.hidden = true; }
+    }
+    const previous = win.panes.get(pane);
+    const key = row.slice(5).join('|');
+    if (win.name !== name || win.size !== size || (previous && previous.key !== key)) invalidWindows();
+    win.groups.add(group);
+    if (previous) continue;
+    const match = /^1:(\d+):(\d{10}):([01])([01])([01])$/.exec(stamp);
+    const age = match ? now - Number(match[2]) * 1000 : Infinity;
+    const fresh = match && match[1] === pid && age >= 0 && age <= 20000;
+    win.panes.set(pane, {key, agent, dead, flags: fresh ?
+      {waiting: match[3] === '1', working: match[4] === '1', unread: match[5] === '1'} : null});
+  }
+  const result = [];
+  for (const win of windows.values()) {
+    if (win.hidden || Number(win.size) !== win.panes.size) continue;
+    const panes = [...win.panes.values()].filter(p => p.dead === '0' && AGENTS.has(p.agent))
+      .map(({agent, flags}) => ({agent, flags}));
+    if (!panes.length) continue;
+    result.push({name: LABEL.test(win.name) ? win.name : null,
+      groups: [...win.groups].sort(), split: win.panes.size > 1, panes});
+  }
+  const value = {observedAt: new Date(now).toISOString(), windows: result};
+  if (Buffer.byteLength(JSON.stringify(value)) > 30000) invalidWindows();
+  return value;
+}
+
+async function readWindows({ownerUid, excludedRoots}) {
+  const socket = '/tmp/tmux-' + ownerUid + '/default';
+  const before = tmuxIdentity(socket, ownerUid);
+  const {stdout} = await execute('/usr/bin/tmux', ['-S', socket, 'list-panes', '-a', '-F',
+    WINDOW_FIELDS.map(field => '#{' + field + '}').join('|')], {
+    encoding: 'utf8', timeout: 1000, maxBuffer: 65536,
+    env: {PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8'},
+  });
+  if (JSON.stringify(before) !== JSON.stringify(tmuxIdentity(socket, ownerUid))) invalidWindows();
+  return parseWindows(stdout, {home: os.userInfo().homedir, excludedRoots});
+}
+
+module.exports = { parseWindows, readWindows, readTmuxGroups, parsePanes, groupSnapshot, resumeId, eligiblePane, codexExecutable, tmuxIdentity };

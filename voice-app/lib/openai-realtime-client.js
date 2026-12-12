@@ -4,6 +4,7 @@ const { labelKey, validLabel, verbatimMessageSpan, checkOwnerInstruction, ownerD
 const { OwnerReplyWatch } = require('./owner-reply-watch');
 const {spokenReply, missingSessionSpeech} = require('./owner-readback');
 const {inventorySpeech} = require('./owner-inventory');
+const {FILTERS, windowSpeech} = require('./owner-windows');
 const {OwnerTaskMemory, validatePlan, runPlan, renderPlan, resultSnapshot, makeOperationId, attempted, MAX_ACTIONS, ACTIONS} = require('./owner-task-plan');
 const { OwnerDecisionRouter, OWNER_DECISION_MODEL } = require('./owner-decision-router');
 
@@ -127,6 +128,12 @@ function buildRealtimeTools(profiles) {
     },
   };
   return [
+    { type: 'function', name: 'list_agent_windows',
+      description: 'Read personal tmux picker markers, including windows without enrollment. Does not select a recipient or fetch content.',
+      parameters: {type: 'object', additionalProperties: false, properties: {
+        window_filter: {type:'string', enum:FILTERS}, tmux_group:{type:'string',maxLength:80},
+        window_name:{type:'string',maxLength:80},
+      }} },
     { type: 'function', name: 'list_owner_sessions',
       description: 'Check whether a named personal session exists using session_label, or omit it to list enrolled personal Codex/Claude sessions. Use this for “Is there a session called phone A?”. For reading or messaging, directly use inspect_owner_session or request_owner_instruction. Without session_label, fetch current personal tmux groups and sampled activity of enrolled agents. Use view groups to list tmux groups; view sessions to list agents; tmux_group to show members of an exact group; active_only true for active agents or groups containing them. Unknown activity is not idle. Codex group placement is a resume-launch association, not proof of its displayed conversation. This is separate from managed phone jobs.',
       parameters: { type: 'object', properties: { session_label: { type: 'string', maxLength: 80 }, view: { enum: ['groups', 'sessions'] }, tmux_group: { type: 'string', maxLength: 80 }, active_only: { type: 'boolean' } }, additionalProperties: false } },
@@ -438,7 +445,7 @@ function buildRealtimeTools(profiles) {
 function buildRealtimeRouterTool(profiles, capabilities = UNAVAILABLE) {
   const ownerMvp = isOwnerSessionConversation(capabilities);
   const tools = buildRealtimeTools(profiles).filter((tool) => isToolAvailable(tool.name, capabilities) &&
-    (!ownerMvp || ['list_owner_sessions', 'inspect_owner_session', 'request_owner_instruction',
+    (!ownerMvp || ['list_agent_windows', 'list_owner_sessions', 'inspect_owner_session', 'request_owner_instruction',
       'get_owner_reply', 'get_owner_instruction', 'end_call'].includes(tool.name)));
   const actions = ['respond', ...tools.map((tool) => tool.name), ...(capabilities.ownerSessionsAvailable
     ? ['clarify_owner_request', 'propose_owner_message'] : []), ...(ownerMvp && capabilities.ownerSessionsAvailable
@@ -451,7 +458,9 @@ function buildRealtimeRouterTool(profiles, capabilities = UNAVAILABLE) {
       type: 'object', properties: {
         action: {type: 'string', enum: actions},
         view: {type: 'string', enum: ['groups', 'sessions'], description: 'For list_owner_sessions: groups lists current personal tmux sessions as groups; sessions lists enrolled agents with sampled activity.'},
-        tmux_group: {type: 'string', maxLength: 80, description: 'For list_owner_sessions only: exact tmux group name to inspect. Never a message target or a caller-defined selection set.'},
+        window_filter: {type:'string', enum:FILTERS, description:'For list_agent_windows only. Summary counts, all, attention (waiting or unread), working, waiting or unread.'},
+        window_name: {type:'string',maxLength:80,description:'Exact tmux window name for a picker status check only.'},
+        tmux_group: {type: 'string', maxLength: 80, description: 'Exact tmux group for a session or window list. Never a message target or a caller-defined selection set.'},
         active_only: {type: 'boolean', description: 'For list_owner_sessions only: true lists active agents or groups with active agents; unknown observations remain explicitly unknown.'},
         session_label: {type: 'string', maxLength: 80, description: 'Exact known or spoken target; resolve it/that session from application focus.'},
         message: {type: 'string', maxLength: 1200, description: 'ONLY the message body intended for the target. Exclude addressing words and requests to read back. Copy caller wording verbatim; never answer the forwarded question.'},
@@ -1347,7 +1356,7 @@ class OpenAIRealtimeClient extends EventEmitter {
         // trigger a model request or revive an earlier instruction.
         if (this.closedByClient || this.pendingOwnerDecision !== pending) return;
         if (!pending.abort.signal.aborted && pending.revision === this.callerTurnRevision) {
-          result = this.capabilities.ownerSessionsAvailable === true
+          result = this.capabilities.ownerSessionsAvailable === true || isToolAvailable('list_agent_windows',this.capabilities)
             ? await this.ownerDecisionRouter.decide(request, {signal: pending.abort.signal})
             : {calls: [{type: 'function_call', name: 'route_turn', call_id: pending.id,
               arguments: JSON.stringify({action: 'respond', proposed_message: null,
@@ -1768,7 +1777,7 @@ class OpenAIRealtimeClient extends EventEmitter {
       this.pendingCallerRevision = null;
     }
     const calls = (response.output || []).filter((item) => item?.type === 'function_call');
-    if (calls.length > 1 && this.capabilities.ownerSessionsAvailable) {
+    if (calls.length > 1 && (this.capabilities.ownerSessionsAvailable || isOwnerSessionConversation(this.capabilities))) {
       this.pendingCallerTranscript = null;
       this.pendingCallerRevision = null;
       this.unsentCallerTranscript = null;
@@ -1854,6 +1863,18 @@ class OpenAIRealtimeClient extends EventEmitter {
       }
       if (handledCalls.length === 1 && outputs[0]?.code === 'OWNER_PHONE_MESSAGE_INVALID') {
         this._requestOwnerStatusSpeech('The message format was rejected. The instruction was not sent.');
+        return;
+      }
+      if (handledCalls.length === 1 && handledCalls[0].action === 'list_agent_windows') {
+        if (outputs[0]?.success !== true) {
+          this._requestOwnerStatusSpeech('The current tmux window status could not be verified.');
+          return;
+        }
+        const page = windowSpeech(outputs[0].result, this.ownerWindowCursor,
+          /\b(?:next|remaining|rest|more)\b/i.test(this.latestUserTranscript || ''));
+        this.ownerWindowCursor = page.cursor;
+        this.ownerWindowQuery = outputs[0].result.query;
+        this._requestOwnerStatusSpeech(page.text);
         return;
       }
       if (handledCalls.length === 1 && handledCalls[0].action === 'list_owner_sessions' &&
@@ -2010,6 +2031,25 @@ class OpenAIRealtimeClient extends EventEmitter {
     }
   }
 
+  _namedAfterWindow(transcript, action) {
+    if (!this.ownerWindowNeedsTarget) return true;
+    if (!validLabel(action.session_label) || !transcript) return false;
+    const label = labelKey(action.session_label);
+    if (this.ownerSessionLabels.filter(name => labelKey(name) === label).length !== 1) return false;
+    // Do not count a name that occurs only inside the dictated message.
+    const span = action.message && verbatimMessageSpan(transcript,action.message);
+    const words = (span ? transcript.replace(span,' ') : transcript).toLowerCase().split(/[^a-z0-9._-]+/);
+    return words.some((word,i) => {
+      if (!word) return false;
+      let text = '';
+      for (; i < words.length && text.length <= label.length; i++) {
+        text += words[i];
+        if (text === label || text.replace(/\.$/,'') === label) return true;
+      }
+      return false;
+    });
+  }
+
   async _handleOwnerPlan(plan, callId, transcript) {
     const revision = this.callerTurnRevision;
     let tasks;
@@ -2023,6 +2063,9 @@ class OpenAIRealtimeClient extends EventEmitter {
         memory: this.ownerTaskMemory, draft: this.ownerDraft, awaitingMessage: this.awaitingOwnerMessage});
       if (checked.actions.some(a => !isToolAvailable(a.action, this.capabilities))) {
         throw Object.assign(new Error('Session actions are unavailable'), {code: 'OWNER_PLAN_UNAVAILABLE'});
+      }
+      if (checked.actions.some(a => !this._namedAfterWindow(transcript,a))) {
+        return {output:{success:false,code:'OWNER_TARGET_CLARIFICATION_REQUIRED'},routed:true,action:'execute_owner_plan'};
       }
       this.ownerTaskMemory.select(checked.selected, checked.groupName);
       tasks = this.ownerTaskMemory.reserve(checked.actions, `${this.ownerCallId}:${callId}`);
@@ -2089,7 +2132,12 @@ class OpenAIRealtimeClient extends EventEmitter {
         output: handled.output, durationMs: Date.now() - startedAt, routed: true});
       return handled;
     }
-    if (typedOwnerRoute && args.selected_sessions && args.action !== 'list_owner_sessions') {
+    if (!background && this.ownerWindowNeedsTarget &&
+        ['inspect_owner_session','request_owner_instruction','get_owner_instruction','get_owner_reply','propose_owner_message']
+          .includes(typedOwnerRoute ? args.action : toolName) && !this._namedAfterWindow(callerTranscript,args)) {
+      return {output:{success:false,code:'OWNER_TARGET_CLARIFICATION_REQUIRED'},routed:typedOwnerRoute,action:args.action || toolName};
+    }
+    if (typedOwnerRoute && args.selected_sessions && !['list_owner_sessions','list_agent_windows'].includes(args.action)) {
       try { this.ownerTaskMemory.select(args.selected_sessions, args.group_name); }
       catch (error) { return {output: {success: false, code: error.code}, routed: true, action: args.action}; }
     }
@@ -2099,6 +2147,7 @@ class OpenAIRealtimeClient extends EventEmitter {
       const action = args.action;
       const parameters = args;
       const fields = {
+        list_agent_windows: ['window_filter','window_name','tmux_group'],
         respond: ['response_text', 'proposed_message'], clarify_owner_request: ['missing', 'session_label'],
         propose_owner_message: ['session_label', 'message'],
         request_owner_instruction: ['session_label', 'message', 'notify_when_complete'],
@@ -2326,6 +2375,13 @@ class OpenAIRealtimeClient extends EventEmitter {
       this.ownerInstructionReferences.some(r => r.operation_id === args.operation_id && r.operation_id === this.focusedOwnerOperation);
     if (actionInvoked && !background && callerRevision === this.callerTurnRevision &&
         !retryingBoundReply && output?.response_behavior !== 'direct_speech') {
+      if (toolName === 'list_agent_windows') {
+        this.ownerWindowNeedsTarget = true;
+        this.ownerReadContext = null;
+        this.ownerDraft = null;
+        this.awaitingOwnerMessage = false;
+      } else if (output?.success === true && ['inspect_owner_session','request_owner_instruction',
+        'get_owner_instruction','get_owner_reply'].includes(toolName)) this.ownerWindowNeedsTarget = false;
       this.lastOwnerAction = output?.success === true &&
         ['request_owner_instruction', 'get_owner_instruction', 'get_owner_reply', 'inspect_owner_session'].includes(toolName) ? toolName : null;
       this.focusedOwnerOperation = this.lastOwnerAction === 'request_owner_instruction' ? output.operation_id
