@@ -28,7 +28,7 @@ test('authenticated native health selects Luna and the personal prompt/schema ev
   assert.match(client.instructions, /including edits and deployment/);
   const properties = buildRealtimeRouterTool(['codex-sol'], client.capabilities).parameters.properties;
   assert.equal(properties.arguments_json, undefined);
-  assert.deepEqual(properties.action.enum, ['respond', 'list_owner_sessions', 'inspect_owner_session',
+  assert.deepEqual(properties.action.enum, ['respond', 'list_agent_windows', 'list_owner_sessions', 'inspect_owner_session',
     'request_owner_instruction', 'get_owner_reply', 'get_owner_instruction', 'end_call',
     'clarify_owner_request', 'propose_owner_message', 'execute_owner_plan']);
 });

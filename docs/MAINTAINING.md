@@ -171,3 +171,31 @@ handset acceptance is pending. Do not include credentials, substitute a plan for
 observed success, or declare a source-only candidate installed. The next session
 must refresh host state before acting; personal agents are outside owned-stop
 proofs. Preserve legacy retirement, security holds and unrelated projects.
+
+## Reading tmux markers and refreshing enrollment
+
+Ask “What needs my attention?”, “Which windows are working?” or “Which
+windows have unread output?” for a fresh read of personal agent windows.
+The owner broker reads only fixed metadata on its private tmux socket.
+The renderer writes a v1 pane observation with PID, time and separate waiting,
+working and unread flags. A split window counts once per flag. The totals
+can overlap. Missing, mismatched and older than 20 second observations have
+unknown status. No marker makes a claim about completion or native identity.
+
+The phone accepts an empty windows request and filters the bounded response
+locally. A caller can narrow it by exact group or window and say “next
+windows” to continue an unchanged list. CPU pressure alone can leave this
+query available while native actions are unavailable. Memory, disk,
+authority and lock checks still apply. The next native read or send needs
+a spoken enrolled label, and a label reassigned during a call is refused.
+Pi is visible for status only. Keep the picker separate from delivery,
+history, approval and the enrolled inventory.
+
+The operator can publish the root-owned catalog atomically after repeated
+native discovery. Broker health advertises `between-requests-v1` and the
+digest of its verified catalog. It adopts a replacement only outside a
+request, under the same owner and exclusions. Existing IDs cannot change
+provider, native ID or workspace. New IDs derive from the native UUID.
+The broker retains up to 4096 bindings per process and refuses further
+additions at that bound. Existing checks still reject changes during
+an operation. Never use a window title, thread hint or marker to enroll.

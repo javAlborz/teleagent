@@ -67,9 +67,9 @@ function createOwnerControllerRuntime({ db, assertUnlocked }) {
   const enabled = protectedRead(ENABLE);
   if (enabled !== `${authority.epoch}\n`) throw sessionError('OWNER_AUTHORITY_ENABLE_INVALID');
   let closing = false;
-  const assertConfiguration = () => {
+  const assertConfiguration = (metadataOnly = false) => {
     if (closing || protectedRead(ENABLE) !== enabled) throw sessionError('OWNER_APPROVAL_LOCKED');
-    authority.assertCurrent(); assertOwnerHostHeadroom();
+    authority.assertCurrent(); assertOwnerHostHeadroom({metadataOnly});
   };
   const broker = createOwnerSessionProxy();
   const attester = createPbxAttesterProxy();
@@ -81,7 +81,11 @@ function createOwnerControllerRuntime({ db, assertUnlocked }) {
   };
   const coordinator = new OwnerNativeCoordinator({ store: new OwnerApprovalStore(db),
     broker, attester, assertAdmission });
-  const api = createOwnerPhoneApi({ broker, coordinator, assertUnlocked: assertAdmission });
+  const api = createOwnerPhoneApi({ broker, coordinator, assertUnlocked: assertAdmission,
+    assertWindowRead() {
+      assertConfiguration(true); assertUnlocked();
+      if (!readiness.available()) throw sessionError('OWNER_PLANE_UNAVAILABLE');
+    } });
   return { api, coordinator, async start() {
       authority.assertCurrent(); await readiness.refresh(); await coordinator.recover();
     },

@@ -390,3 +390,58 @@ test('context API refreshes group metadata without connecting to native agents',
   broker.catalog.assertCurrent = () => {throw Object.assign(new Error('changed'), {code: 'OWNER_CATALOG_CHANGED'});};
   assert.equal((await call('GET', '/v1/context')).body.code, 'OWNER_CATALOG_CHANGED');
 });
+
+test('picker reads only bounded metadata, with a second boundary check',async t => {
+  const {broker,state,root} = await fixture(t);
+  const call = await api(t,broker,root);
+  broker.authority = {epoch:'fixture'};
+  let checks = 0;
+  broker.assertBoundary = () => {checks++;};
+  broker.readWindows = async () => ({windows:[]});
+  assert.deepEqual((await call('GET','/v1/windows')).body.result,{windows:[]});
+  assert.equal(checks,2);
+  broker.readWindows = async () => {broker.authority = null;return {windows:[]};};
+  assert.equal((await call('GET','/v1/windows')).body.code,'OWNER_BROKER_UNAVAILABLE');
+  assert.deepEqual(state.calls,[]);
+});
+
+test('root reload pins active work, supports rollback and refuses identity changes',async t => {
+  const {broker:fixtureBroker,state} = await fixture(t);
+  const old = fixtureBroker.catalog.catalog;
+  const entry = old.sessions[0];
+  const sessionId = SESSION.slice(0,-1)+'2';
+  const second = {...entry,id:'os_'+sessionId.replaceAll('-',''),label:'New',sessionId};
+  const next = {...old,sessions:[entry,second]};
+  let file = old;
+  const load = () => {
+    const current = file;
+    return new OwnerSessionCatalog(current,{assertCurrent() {
+      if (current !== file) throw Object.assign(new Error(),{code:'OWNER_CATALOG_CHANGED'});
+    }});
+  };
+  const broker = new OwnerSessionBroker({catalog:load(),store:fixtureBroker.store,authority:{epoch:'fixture'},
+    assertBoundary:() => {},reloadCatalog:load});
+  const digest = broker.health().catalogDigest;
+  assert.equal(broker.health().catalogReload,'between-requests-v1');
+  broker.readWindows = async () => {
+    file = next;
+    assert.throws(() => broker.list(),{code:'OWNER_CATALOG_CHANGED'});
+    assert.throws(() => broker.health(),{code:'OWNER_CATALOG_CHANGED'});
+    return {windows:[]};
+  };
+  await assert.rejects(broker.windows(),{code:'OWNER_CATALOG_CHANGED'});
+  assert.equal(broker.catalog.digest,digest);
+  assert.equal(broker.list().length,2);
+  assert.notEqual(broker.health().catalogDigest,digest);
+  file = old;
+  assert.equal(broker.health().catalogDigest,digest);
+  for (const bad of [{...old,ownerUid:old.ownerUid+1,sessions:[]},{...old,excludedRoots:['/other']},
+    {...old,sessions:[{...entry,sessionId}]},{...next,sessions:[{...second,cwd:'/changed'}]},
+    {...old,sessions:[{...second,id:'os_new'}]}]) {
+    file = bad;
+    assert.throws(() => broker.list(),{code:'OWNER_CATALOG_CHANGED'});
+  }
+  file = old;
+  assert.equal(broker.list().length,1);
+  assert.deepEqual(state.calls,[]);
+});

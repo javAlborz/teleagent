@@ -47,6 +47,7 @@ async function startOwnerSessionBroker() {
     // Signed release policy: the owner authorizes forwarding to enrolled
     // sessions using their existing native permissions. No permission RPCs.
     const broker = new OwnerSessionBroker({ catalog, store, authority, assertBoundary,
+      reloadCatalog: () => OwnerSessionCatalog.load(CATALOG_PATH),
       nativePermissions: true, assertAdmission(entry) {
       assertBoundary(); assertOwnerHostHeadroom(); assertOwnerProcessPool(entry.endpoint.pid);
     } });

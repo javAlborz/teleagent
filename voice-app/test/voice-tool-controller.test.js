@@ -753,3 +753,28 @@ test('failed or mismatched group snapshots keep verified names without claiming 
       {available: true, labels: ['test'], groupingAvailable: false});
   }
 });
+
+test('an enrolled label reassigned during a call can no longer target another session',async t => {
+  const sessions = [{id:'os_old',label:'Tele Test',provider:'codex'}];
+  const {controller,calls} = configureNamedOwner(t,sessions);
+  await controller.refreshCapabilities();
+  assert.equal((await controller.ownerSessionContext()).available,true);
+  sessions[0] = {id:'os_new',label:'teletest',provider:'codex'};
+  const result = await controller.handle('request_owner_instruction',{session_label:'teletest',message:'Do not send.'},
+    {callId:'refuse'});
+  assert.equal(result.code,'OWNER_SESSION_TARGET_AMBIGUOUS');
+  assert.deepEqual(calls.map(c => c.action),['list','list']);
+});
+test('picker reaches only the empty-body phone endpoint, even during CPU pressure',async t => {
+  const {controller} = configureNamedOwner(t);
+  controller.agentBridge.getRuntimeCapabilities = async () => ({controllerAvailable:true,
+    conversationMode:'owner_sessions',ownerSessionsAvailable:false,reasonCode:'OWNER_HOST_RESOURCE_PRESSURE'});
+  const calls = [];
+  controller.agentBridge.ownerSessionAction = async (action,body) => {
+    calls.push({action,body});
+    return {success:true,result:{windows:[],observedAt:new Date().toISOString()}};
+  };
+  assert.equal((await controller.handle('list_agent_windows',{window_filter:'working'})).result.total,0);
+  assert.equal((await controller.handle('inspect_owner_session',{session_label:'Tele Test'})).success,false);
+  assert.deepEqual(calls,[{action:'windows',body:{}}]);
+});
