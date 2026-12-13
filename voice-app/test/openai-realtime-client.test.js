@@ -1847,6 +1847,61 @@ test('picker voice action ignores model-supplied recipients and never issues a n
   assert.deepEqual(client.ownerTaskMemory.value.tasks,[]);
 });
 
+test('a direct display question skips the remote decision but still checks capabilities',async t => {
+  const calls = [];
+  const capabilities = {controllerAvailable:true,conversationMode:'owner_sessions',ownerSessionsAvailable:true};
+  const client = await createConnectedClient({capabilities,
+    refreshCapabilities:async () => { calls.push('health'); return capabilities; },
+    ownerDecisionRouter:{decide:async () => { calls.push('model'); throw new Error('unexpected'); }},
+    toolHandler:async (name,args) => {
+      calls.push([name,args]);
+      return {success:true,result:{query:args,total:1,unknown:0,windows:[]}};
+    }});
+  t.after(() => client.close());
+  client.prepareCallerTurn('Which agents are working, waiting or have unread replies?');
+  client.requestRoutedResponse();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls,['health',['list_agent_windows',{window_filter:'marked'}]]);
+  assert.match(client.nextVerifiedSpeech.text,/working, waiting or unread/);
+});
+
+test('named lookup, combined status and acknowledgment survive incorrect model choices',async t => {
+  const calls = [];
+  const client = await createConnectedClient({capabilities:{controllerAvailable:true,
+    conversationMode:'owner_sessions',ownerSessionsAvailable:true},toolHandler:async (name,args) => {
+      calls.push([name,args]);
+      return name === 'list_owner_sessions'
+        ? {success:true,result:{query_label:'Lab A',sessions:[],windowMatch:'visible'}}
+        : {success:true,result:{query:args,total:1,unknown:0,windows:[{name:'Lab A',groups:['Test'],
+          split:false,panes:[{agent:'codex',flags:{working:true,waiting:false,unread:false}}]}]}};
+    }});
+  t.after(() => client.close());
+  let step = 0;
+  let spoken;
+  client._requestOwnerStatusSpeech = text => { spoken = text; };
+  const turn = async (text, decision) => {
+    spoken = undefined;
+    client.prepareCallerTurn(text);
+    await client._handleResponseDone({output:[{type:'function_call',name:'route_turn',call_id:'test'+(++step),
+      arguments:JSON.stringify(decision)}]});
+    return spoken;
+  };
+  assert.match(await turn('Is there a session called Lab A?', {action:'respond',response_text:'Not found.'}),
+    /no enrolled personal session.*tmux window/);
+  assert.equal(client.ownerWindowNeedsTarget,true);
+  assert.match(await turn('What agents are working, waiting, or have unread replies?',
+    {action:'list_agent_windows',window_filter:'attention'}),/Lab A.*working/);
+  assert.equal(await turn('Okay, great. Those are actually working, yes.',
+    {action:'list_agent_windows',window_filter:'working'}),'Got it.');
+  assert.match(await turn('Read the latest unread reply.', {action:'inspect_owner_session',
+    session_label:'Lab A',history:true}),/Which enrolled session/);
+  assert.match(await turn('Call me when done.', {action:'request_owner_instruction',
+    session_label:'Lab A',message:'Call me when done.'}),/cannot place a callback/);
+  assert.deepEqual(calls,[['list_owner_sessions',{session_label:'Lab A'}],['list_agent_windows',{window_filter:'marked'}]]);
+  assert.deepEqual(client.ownerTaskMemory.value.selected_sessions,[]);
+  assert.deepEqual(client.ownerTaskMemory.value.tasks,[]);
+});
+
 test('after a window query a pronoun cannot read from an old selection or target a plan',async t => {
   const client = await createConnectedClient({capabilities:{controllerAvailable:true,
     conversationMode:'owner_sessions',ownerSessionsAvailable:true},ownerSessionLabels:['Lab A']});

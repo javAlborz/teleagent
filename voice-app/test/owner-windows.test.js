@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {windowQuery,windowSpeech} = require('../lib/owner-windows');
+const {windowQuery,windowSpeech,pickerTurn} = require('../lib/owner-windows');
 const {isToolAvailable} = require('../lib/controller-capabilities');
 const now = 1700000000000;
 const observedAt = new Date(now).toISOString();
@@ -11,6 +11,27 @@ const two = {name:'Lab B',groups:['Infra'],split:true,panes:[
   {agent:'pi',flags:null},{agent:'claude',flags:{waiting:true,working:false,unread:true}},
 ]};
 const raw = {observedAt, windows:[one,two]};
+test('combined markers include working-only windows and count split windows just once', () => {
+  const solo = flags => ({...one, name:'Solo', panes:[{...pane, flags:{...pane.flags, unread:false, ...flags}}]});
+  const observed = {observedAt, windows:[solo(),two,solo({working:false})]};
+  const result = windowQuery(observed,{window_filter:'marked'},now);
+  assert.deepEqual(result.windows.map(w => w.name),['Solo','Lab B']);
+  assert.match(windowSpeech(result).text,/Solo.*working.*Lab B.*waiting and unread/);
+  assert.equal(windowQuery(observed,{window_filter:'attention'},now).windows.length,1);
+  const onlyWork = {observedAt,windows:[solo()]};
+  assert.match(windowSpeech(windowQuery(onlyWork,{window_filter:'attention'},now)).text,/waiting or unread/);
+});
+test('display corrections are narrow and never create a native action', () => {
+  const a = {action:'list_agent_windows', window_filter:'attention'};
+  for (const text of ['What needs my attention?', 'Do we have a session called A or B?',
+    'Read the latest unread reply from Blue.', 'Okay. Tell Blue to proceed.', 'List waiting in Work.',
+    'Is there a session named Blue?\nSend a message.', 'Is there a session called Blue in Code?']) {
+    assert.equal(pickerTurn(text,a,true), a);
+  }
+  assert.equal(pickerTurn('Yes.',a,false),a);
+  assert.match(pickerTurn('Call me when it’s done.',a,true).response_text,/cannot place a callback/);
+  assert.match(pickerTurn('Read the latest unread reply.',a,true).response_text,/Which enrolled session/);
+});
 test('marker totals count windows, allow overlap, include unknowns and strip untrusted fields',() => {
   const overview = windowQuery(raw,{},now);
   assert.deepEqual(overview.counts,{waiting:1,working:1,unread:2});

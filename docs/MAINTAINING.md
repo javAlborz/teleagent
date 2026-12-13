@@ -85,6 +85,10 @@ sampling. It rechecks the catalog; a mismatch between enrollment and topology
 reads drops group hints. Failed context reads remain unavailable, not an empty
 inventory. Context is not delivery authority or evidence that an agent is active.
 
+An exact membership question checks the current enrolled list. If the label
+is missing, a separate read checks for one exact visible window. A name match
+cannot establish the thread running inside that window. Missing or ambiguous
+picker evidence leaves the enrollment answer intact. No session is selected.
 Exploratory questions such as “Do we have Pokemon or P K M N?” use that context
 to suggest matching enrolled labels and ask for clarification. They do not read
 out unrelated sessions, select recipients or send messages. Explicit list,
@@ -173,6 +177,12 @@ must refresh host state before acting; personal agents are outside owned-stop
 proofs. Preserve legacy retirement, security holds and unrelated projects.
 
 ## Reading tmux markers and refreshing enrollment
+
+Ask “Which agents are working, waiting or have unread replies?” to list
+all marked windows once. “What needs my attention?” covers waiting and
+unread markers only. To hear a reply, name the enrolled session. In-call
+completion monitoring cannot call a handset back after hangup. Use 77 to
+resume and request the result of a tracked instruction.
 
 Ask “What needs my attention?”, “Which windows are working?” or “Which
 windows have unread output?” for a fresh read of personal agent windows.

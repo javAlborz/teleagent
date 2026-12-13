@@ -186,7 +186,16 @@ class VoiceToolController {
     }
     const normalize = (value) => value.toLowerCase().replace(/\s+/g, '');
     const matches = label === undefined ? sessions : sessions.filter(s => normalize(s.label) === normalize(label));
-    return { success: true, result: { sessions: matches.map(({ id, label: name, provider }) =>
+    let windowMatch;
+    if (!matches.length && label && isToolAvailable('list_agent_windows', this.capabilities)) {
+      windowMatch = 'unknown';
+      try {
+        const reply = await this.agentBridge.ownerSessionAction('windows', {});
+        if (reply?.success) windowMatch = windowQuery(reply.result, {window_name:label.trim()}).total === 1
+          ? 'visible' : 'absent';
+      } catch { /* An incomplete picker observation never invalidates enrollment evidence. */ }
+    }
+    return { success: true, result: { ...(windowMatch ? {windowMatch} : {}), sessions: matches.map(({ id, label: name, provider }) =>
       ({ id, label: name, provider, availability: 'unchecked' })), query_label: label?.trim() || null } };
   }
 

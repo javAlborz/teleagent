@@ -1566,6 +1566,7 @@ test('an explicit callback thread cannot cross caller identities', async (t) => 
 test('call startup supplies labels and refreshable group context without native reads', async (t) => {
   const fixture = createCallFixture(t);
   const actions = [];
+  fixture.jobBroker.agentBridge.inspectOperator = async () => { actions.push('unexpected-worker-read'); };
   fixture.jobBroker.agentBridge.getRuntimeCapabilities = async () => ({ ...READY_CAPABILITIES, ownerSessionsAvailable: true });
   fixture.jobBroker.agentBridge.ownerSessionAction = async (action) => {
     actions.push(action);
@@ -1589,6 +1590,7 @@ test('call startup supplies labels and refreshable group context without native 
   assert.deepEqual(actions, ['list', 'context', 'list', 'context']);
   assert.doesNotMatch(JSON.stringify(options.ownerSessionContext), /os_private|private\/path/);
   assert.ok(options.transcriptionKeywords.includes('teletest'));
+  assert.ok(options.transcriptionKeywords.includes('infra'));
   assert.match(options.transcriptionPrompt, /teletest/);
   assert.match(options.instructions, /enrolled labels are \["teletest"\]/);
   assert.match(options.instructions, /inspect_owner_session with session_label and history true/);
