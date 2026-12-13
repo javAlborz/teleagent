@@ -4,7 +4,7 @@ const { labelKey, validLabel, verbatimMessageSpan, checkOwnerInstruction, ownerD
 const { OwnerReplyWatch } = require('./owner-reply-watch');
 const {spokenReply, missingSessionSpeech} = require('./owner-readback');
 const {inventorySpeech} = require('./owner-inventory');
-const {FILTERS, windowSpeech} = require('./owner-windows');
+const {FILTERS, windowSpeech, pickerTurn} = require('./owner-windows');
 const {OwnerTaskMemory, validatePlan, runPlan, renderPlan, resultSnapshot, makeOperationId, attempted, MAX_ACTIONS, ACTIONS} = require('./owner-task-plan');
 const { OwnerDecisionRouter, OWNER_DECISION_MODEL } = require('./owner-decision-router');
 
@@ -458,7 +458,7 @@ function buildRealtimeRouterTool(profiles, capabilities = UNAVAILABLE) {
       type: 'object', properties: {
         action: {type: 'string', enum: actions},
         view: {type: 'string', enum: ['groups', 'sessions'], description: 'For list_owner_sessions: groups lists current personal tmux sessions as groups; sessions lists enrolled agents with sampled activity.'},
-        window_filter: {type:'string', enum:FILTERS, description:'For list_agent_windows only. Summary counts, all, attention (waiting or unread), working, waiting or unread.'},
+        window_filter: {type:'string', enum:FILTERS, description:'For list_agent_windows only. Summary counts, all, marked (working, waiting or unread), attention (waiting or unread), working, waiting or unread.'},
         window_name: {type:'string',maxLength:80,description:'Exact tmux window name for a picker status check only.'},
         tmux_group: {type: 'string', maxLength: 80, description: 'Exact tmux group for a session or window list. Never a message target or a caller-defined selection set.'},
         active_only: {type: 'boolean', description: 'For list_owner_sessions only: true lists active agents or groups with active agents; unknown observations remain explicitly unknown.'},
@@ -1169,6 +1169,11 @@ class OpenAIRealtimeClient extends EventEmitter {
       text = sessions.length === 1 ? `Yes, ${sessions[0].label} is an enrolled personal session.`
         : sessions.length > 1 ? 'That name matches multiple enrolled sessions. Please use the exact session name.'
           : `There is no enrolled personal session named ${query}.`;
+      if (!sessions.length && result.windowMatch === 'visible') {
+        text += ' A personal tmux window has that name. I can check its markers. Reading or sending requires a verified enrollment.';
+      } else if (!sessions.length && result.windowMatch === 'unknown') {
+        text += ' I could not verify a matching tmux window.';
+      }
     } else {
       const continuing = /\b(?:next|remaining|rest|more)\b/i.test(this.latestUserTranscript || '');
       const offset = continuing ? this.ownerInventoryOffset || 0 : 0;
@@ -1356,7 +1361,13 @@ class OpenAIRealtimeClient extends EventEmitter {
         // trigger a model request or revive an earlier instruction.
         if (this.closedByClient || this.pendingOwnerDecision !== pending) return;
         if (!pending.abort.signal.aborted && pending.revision === this.callerTurnRevision) {
-          result = this.capabilities.ownerSessionsAvailable === true || isToolAvailable('list_agent_windows',this.capabilities)
+          // Exact display-only phrases can skip a remote decision. Still pass
+          // through the normal turn, availability and tool checks.
+          const display = pickerTurn(this.pendingCallerTranscript, null, this.ownerWindowNeedsTarget);
+          result = display && this.capabilities.ownerSessionsAvailable === true
+            ? {calls:[{type:'function_call',name:'route_turn',call_id:pending.id,
+              arguments:JSON.stringify(display)}]}
+            : this.capabilities.ownerSessionsAvailable === true || isToolAvailable('list_agent_windows',this.capabilities)
             ? await this.ownerDecisionRouter.decide(request, {signal: pending.abort.signal})
             : {calls: [{type: 'function_call', name: 'route_turn', call_id: pending.id,
               arguments: JSON.stringify({action: 'respond', proposed_message: null,
@@ -2125,6 +2136,10 @@ class OpenAIRealtimeClient extends EventEmitter {
     let legacyTask;
     let actionInvoked = false;
     const typedOwnerRoute = toolName === 'route_turn' && isOwnerSessionConversation(this.capabilities);
+    if (typedOwnerRoute && this.capabilities.ownerSessionsAvailable === true &&
+        !args._parse_error && !background && !ownerPlanAction) {
+      args = pickerTurn(callerTranscript, args, this.ownerWindowNeedsTarget);
+    }
     const replyDetail = args.reply_detail === 'full' ? 'full' : 'brief';
     if (typedOwnerRoute && args.action === 'execute_owner_plan') {
       const handled = await this._handleOwnerPlan(args, callId, callerTranscript);
@@ -2375,7 +2390,7 @@ class OpenAIRealtimeClient extends EventEmitter {
       this.ownerInstructionReferences.some(r => r.operation_id === args.operation_id && r.operation_id === this.focusedOwnerOperation);
     if (actionInvoked && !background && callerRevision === this.callerTurnRevision &&
         !retryingBoundReply && output?.response_behavior !== 'direct_speech') {
-      if (toolName === 'list_agent_windows') {
+      if (toolName === 'list_agent_windows' || (toolName === 'list_owner_sessions' && output?.result?.windowMatch)) {
         this.ownerWindowNeedsTarget = true;
         this.ownerReadContext = null;
         this.ownerDraft = null;

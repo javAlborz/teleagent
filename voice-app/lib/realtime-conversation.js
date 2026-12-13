@@ -632,7 +632,9 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
     };
     const runtimeKeywords = normalizedRuntimeKeywords([
       ...ownerSessionContext.labels,
-      ...runtimeTranscriptionVocabulary(jobBroker.agentBridge, capabilities),
+      ...(capabilities.ownerSessionsAvailable !== undefined
+        ? [...BASE_RUNTIME_TRANSCRIPTION_KEYWORDS, ...(ownerSessionContext.sessions || []).flatMap(s => s.groups)]
+        : runtimeTranscriptionVocabulary(jobBroker.agentBridge, capabilities)),
     ]);
     const configuredKeywords = process.env.OPENAI_REALTIME_TRANSCRIPTION_KEYWORDS
       ? process.env.OPENAI_REALTIME_TRANSCRIPTION_KEYWORDS.split(',').map((value) => value.trim()).filter(Boolean)

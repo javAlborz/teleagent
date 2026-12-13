@@ -704,6 +704,27 @@ test('owner context never exports an unverified inventory or private transport e
 });
 
 
+test('a missing exact enrollment can match one visible window without binding a recipient',async t => {
+  const {controller} = configureNamedOwner(t);
+  controller.agentBridge.getRuntimeCapabilities = async () => ({...READY_CAPABILITIES,
+    ownerSessionsAvailable:true,conversationMode:'owner_sessions'});
+  const entry = {name:'LabA',groups:['Test'],split:false,panes:[{agent:'codex',flags:null}]};
+  for (const [windows,expected] of [[[entry],'visible'],[[],'absent'],[[entry,entry],'unknown'],[null,'unknown']]) {
+    const calls = [];
+    controller.agentBridge.ownerSessionAction = async (action,body) => {
+      calls.push([action,body]);
+      if (action === 'list') return {success:true,result:{sessions:[]}};
+      return {success:true,result:{observedAt:new Date().toISOString(),windows}};
+    };
+    const result = await controller.handle('list_owner_sessions',{session_label:'Lab A'});
+    assert.equal(result.result.windowMatch,expected);
+    assert.deepEqual(result.result.sessions,[]);
+    assert.deepEqual(calls.map(c => c[0]),['list','windows']);
+    assert.deepEqual(calls[1][1],{});
+    assert.doesNotMatch(JSON.stringify(result),/Test|panes|codex/);
+  }
+});
+
 test('named membership checks use verified enrollment and never inspect or send', async (t) => {
   const { controller, calls } = configureNamedOwner(t, [{ id: 'os_phone', label: 'phoneA', provider: 'codex' }]);
   const found = await controller.handle('list_owner_sessions', { session_label: 'Phone A' });

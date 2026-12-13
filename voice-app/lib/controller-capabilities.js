@@ -121,7 +121,9 @@ function unavailableResult(name, capabilities = UNAVAILABLE) {
     message = 'Agent work is emergency-locked. Local voice history and saved session records remain available.';
   } else if (toolCapability(name) === 'owner') {
     code = capabilityReason(capabilities?.reasonCode);
-    message = 'Session access is temporarily unavailable. No instruction was sent for this request. Please try again.';
+    message = code === 'OWNER_HOST_RESOURCE_PRESSURE'
+      ? 'The host is busy. Session access is paused. No instruction was sent. You can ask about window markers.'
+      : 'Session access is temporarily unavailable. No instruction was sent for this request. Please try again.';
   }
   return {
     success: false,

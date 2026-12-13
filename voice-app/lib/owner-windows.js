@@ -2,7 +2,7 @@
 
 // Picker results are observations. They never enter the enrolled label set,
 // a pending draft, recipient selection or the operation history.
-const FILTERS = ['summary', 'all', 'attention', 'working', 'waiting', 'unread'];
+const FILTERS = ['summary', 'all', 'attention', 'marked', 'working', 'waiting', 'unread'];
 const label = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$/.test(value);
 const normalize = value => value.toLowerCase().replace(/\s+/g, '');
 const bits = ['waiting', 'working', 'unread'];
@@ -39,6 +39,7 @@ function windowQuery(raw, args, now = Date.now()) {
   const counts = Object.fromEntries(bits.map(k => [k,windows.filter(w => has(w,k)).length]));
   const total = windows.length;
   if (filter === 'summary') windows = [];
+  else if (filter === 'marked') windows = windows.filter(w => bits.some(k => has(w,k)));
   else if (filter !== 'all') windows = windows.filter(w => filter === 'attention'
     ? has(w,'waiting') || has(w,'unread') : has(w,filter));
   const query = {window_filter: filter, ...(args.tmux_group ? {tmux_group:args.tmux_group} : {}),
@@ -66,10 +67,43 @@ function windowSpeech(result, previous, continuing) {
         ...flags.slice(0,3), ...(flags.length > 3 ? [`and ${flags.length - 3} more panes`] : [])].join(', ');
     });
     text = 'Tmux windows. ' + descriptions.join('. ') + '.';
-  } else text = offset ? 'There are no more windows in that list.' : 'No windows show that marker.';
+  } else if (offset) text = 'There are no more windows in that list.';
+  else text = {
+    attention: 'No windows show waiting or unread markers.',
+    marked: 'No windows show working, waiting or unread markers.',
+    working: 'No windows show a working marker.',
+    waiting: 'No windows show a waiting marker.',
+    unread: 'No windows show an unread marker.',
+  }[query.window_filter] || 'No windows show that marker.';
   if (unknown) text += ` Status is incomplete for ${unknown} of ${total} windows.`;
   if (remaining > 0) text += ` Say next windows for the remaining ${remaining}.`;
   return {text, cursor:{key, offset:offset + shown.length}};
 }
 
-module.exports = {FILTERS, windowQuery, windowSpeech};
+// These narrow corrections can only replace a decision with a display read
+// or a fixed response. Never derive a delivery target from a display label.
+function pickerTurn(text, route, afterWindow) {
+  if (!text || typeof text !== 'string' || /[\r\n]/.test(text)) return route;
+  const raw = text.trim().replace(/[.?!]+$/, '').trim();
+  const words = raw.toLowerCase().replace(/[.,;]+/g,' ').replace(/\s+/g,' ');
+  const respond = response_text => ({action:'respond', response_text});
+  if (afterWindow && /^(?:(?:ok(?:ay)?|great|thanks?|yes|right|good|correct|perfect) ){0,3}(?:(?:those|they) are (?:actually )?(?:working|waiting|unread)(?: (?:yes|right|thanks))?|(?:ok(?:ay)?|great|thanks?|yes|right|good|correct|perfect))$/.test(words)) {
+    return respond('Got it.');
+  }
+  if (/^(?:please )?(?:call|phone|ring) me(?: back)? (?:when|once) (?:it is |it['’]s |they are |the task is )?(?:done|finished|complete)$/.test(words)) {
+    return respond('I can read a tracked reply during this call. I cannot place a callback for a personal session. You can dial 77 to resume.');
+  }
+  if (/^(?:please )?read (?:me )?(?:the |my )?(?:latest |last )?unread (?:reply|message|output)$/.test(words)) {
+    return respond('An unread marker identifies a window. Which enrolled session should I read from?');
+  }
+  const named = /^(?:is there|do (?:we|i|you) have) (?:an? )?(?:agent )?session (?:called|named) (.{1,80})$/i.exec(raw);
+  if (named && label(named[1]) && !/\b(?:or|and|in|with|from)\b/i.test(named[1])) {
+    return {action:'list_owner_sessions', session_label:named[1]};
+  }
+  if (/^(?:what|which) (?:agent |tmux )?(?:agents|windows|sessions) (?:are |show )?(?:currently )?working (?:and |or )?waiting (?:and |or )?(?:have |with )?unread(?: replies| messages| output)?$/.test(words)) {
+    return {action:'list_agent_windows',window_filter:'marked'};
+  }
+  return route;
+}
+
+module.exports = {FILTERS, windowQuery, windowSpeech, pickerTurn};
