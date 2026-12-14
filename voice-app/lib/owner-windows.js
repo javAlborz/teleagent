@@ -50,7 +50,9 @@ function windowQuery(raw, args, now = Date.now()) {
 function windowSpeech(result, previous, continuing) {
   const {query, total, counts, unknown, windows} = result;
   const key = JSON.stringify([query, windows]);
-  const offset = continuing && previous?.key === key ? previous.offset : 0;
+  const same = previous?.key === key;
+  const offset = !same ? 0 : continuing === 'repeat' ? (previous.start || 0)
+    : continuing ? previous.offset : 0;
   const shown = windows.slice(offset, offset + 5);
   const remaining = windows.length - offset - shown.length;
   let text;
@@ -77,16 +79,42 @@ function windowSpeech(result, previous, continuing) {
   }[query.window_filter] || 'No windows show that marker.';
   if (unknown) text += ` Status is incomplete for ${unknown} of ${total} windows.`;
   if (remaining > 0) text += ` Say next windows for the remaining ${remaining}.`;
-  return {text, cursor:{key, offset:offset + shown.length}};
+  if (continuing && previous && !same) text = 'The list changed. Starting again. ' + text;
+  return {text, cursor:{key, start:offset, offset:offset + shown.length}};
+}
+
+// A follow-up carries only validated display filters, never a pane or recipient.
+function windowPageRequest(text) {
+  if (typeof text !== 'string' || /[\r\n]/.test(text)) return null;
+  const words = text.trim().toLowerCase().replace(/[.?!]+$/, '').replace(/\s+/g,' ');
+  if (/^(?:please )?(?:next|more|remaining|the rest)(?: windows)?$/.test(words)) return 'next';
+  if (/^(?:please )?(?:repeat (?:that|those windows|this page)|say that again)$/.test(words)) return 'repeat';
+  return null;
 }
 
 // These narrow corrections can only replace a decision with a display read
 // or a fixed response. Never derive a delivery target from a display label.
-function pickerTurn(text, route, afterWindow) {
+function pickerTurn(text, route, afterWindow, prior) {
   if (!text || typeof text !== 'string' || /[\r\n]/.test(text)) return route;
   const raw = text.trim().replace(/[.?!]+$/, '').trim();
   const words = raw.toLowerCase().replace(/[.,;]+/g,' ').replace(/\s+/g,' ');
   const respond = response_text => ({action:'respond', response_text});
+  const show = (filter, scope) => ({action:'list_agent_windows',window_filter:filter,
+    ...(scope?.tmux_group && label(scope.tmux_group) ? {tmux_group:scope.tmux_group} : {}),
+    ...(scope?.window_name && label(scope.window_name) ? {window_name:scope.window_name} : {})});
+  if (afterWindow && prior && FILTERS.includes(prior.window_filter)) {
+    if (windowPageRequest(text)) return show(prior.window_filter,prior);
+    const narrow = /^(?:and |what about |how about |only |just )(?:the )?(waiting|working|unread)(?: ones| windows| agents)?$/.exec(words);
+    if (narrow) return show(narrow[1],prior);
+    if (/^(?:start over|first page)$/.test(words)) return show(prior.window_filter,prior);
+  }
+  if (/^(?:what needs my attention|which (?:windows|agents) need (?:my )?attention|(?:list|show) waiting (?:and|or) unread windows)$/.test(words)) {
+    return show('attention');
+  }
+  const direct = /^(?:which|what) (?:windows|agents) (?:are (?:still )?(working|waiting)(?: for (?:my )?input)?|have (unread) (?:replies|output))$/.exec(words);
+  if (direct) return show(direct[1] || direct[2]);
+  const list = /^(?:show|list)(?: me)? (?:the )?(working|waiting|unread) (?:windows|agents)$/.exec(words);
+  if (list) return show(list[1]);
   if (afterWindow && /^(?:(?:ok(?:ay)?|great|thanks?|yes|right|good|correct|perfect) ){0,3}(?:(?:those|they) are (?:actually )?(?:working|waiting|unread)(?: (?:yes|right|thanks))?|(?:ok(?:ay)?|great|thanks?|yes|right|good|correct|perfect))$/.test(words)) {
     return respond('Got it.');
   }
@@ -106,4 +134,4 @@ function pickerTurn(text, route, afterWindow) {
   return route;
 }
 
-module.exports = {FILTERS, windowQuery, windowSpeech, pickerTurn};
+module.exports = {FILTERS, windowQuery, windowSpeech, pickerTurn, windowPageRequest};

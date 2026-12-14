@@ -4,7 +4,7 @@ const { labelKey, validLabel, verbatimMessageSpan, checkOwnerInstruction, ownerD
 const { OwnerReplyWatch } = require('./owner-reply-watch');
 const {spokenReply, missingSessionSpeech} = require('./owner-readback');
 const {inventorySpeech} = require('./owner-inventory');
-const {FILTERS, windowSpeech, pickerTurn} = require('./owner-windows');
+const {FILTERS, windowSpeech, pickerTurn, windowPageRequest} = require('./owner-windows');
 const {OwnerTaskMemory, validatePlan, runPlan, renderPlan, resultSnapshot, makeOperationId, attempted, MAX_ACTIONS, ACTIONS} = require('./owner-task-plan');
 const { OwnerDecisionRouter, OWNER_DECISION_MODEL } = require('./owner-decision-router');
 
@@ -1363,8 +1363,9 @@ class OpenAIRealtimeClient extends EventEmitter {
         if (!pending.abort.signal.aborted && pending.revision === this.callerTurnRevision) {
           // Exact display-only phrases can skip a remote decision. Still pass
           // through the normal turn, availability and tool checks.
-          const display = pickerTurn(this.pendingCallerTranscript, null, this.ownerWindowNeedsTarget);
-          result = display && this.capabilities.ownerSessionsAvailable === true
+          const display = this._pickerTurn(this.pendingCallerTranscript, null);
+          result = display && (this.capabilities.ownerSessionsAvailable === true ||
+            (display.action === 'list_agent_windows' && isToolAvailable(display.action,this.capabilities)))
             ? {calls:[{type:'function_call',name:'route_turn',call_id:pending.id,
               arguments:JSON.stringify(display)}]}
             : this.capabilities.ownerSessionsAvailable === true || isToolAvailable('list_agent_windows',this.capabilities)
@@ -1778,7 +1779,13 @@ class OpenAIRealtimeClient extends EventEmitter {
     }
   }
 
+  _pickerTurn(text, route) {
+    const prior = this.ownerWindowRevision === this.callerTurnRevision - 1 ? this.ownerWindowQuery : null;
+    return pickerTurn(text, route, this.ownerWindowNeedsTarget, prior);
+  }
+
   async _handleResponseDone(response, purpose = null) {
+    const responseRevision = this.callerTurnRevision;
     if (responseMaySelectTool(purpose) && this.pendingCallerRevision !== null &&
         this.pendingCallerRevision !== this.callerTurnRevision) {
       // A newer accepted final transcript superseded this routing response.
@@ -1877,14 +1884,18 @@ class OpenAIRealtimeClient extends EventEmitter {
         return;
       }
       if (handledCalls.length === 1 && handledCalls[0].action === 'list_agent_windows') {
+        if (responseRevision !== this.callerTurnRevision || this.closedByClient || this.callEnding ||
+            this.userSpeaking || this.awaitingUserTranscript) return;
         if (outputs[0]?.success !== true) {
+          this.ownerWindowQuery = this.ownerWindowCursor = this.ownerWindowRevision = null;
           this._requestOwnerStatusSpeech('The current tmux window status could not be verified.');
           return;
         }
         const page = windowSpeech(outputs[0].result, this.ownerWindowCursor,
-          /\b(?:next|remaining|rest|more)\b/i.test(this.latestUserTranscript || ''));
+          this.ownerWindowRevision === responseRevision - 1 && windowPageRequest(this.latestUserTranscript));
         this.ownerWindowCursor = page.cursor;
         this.ownerWindowQuery = outputs[0].result.query;
+        this.ownerWindowRevision = responseRevision;
         this._requestOwnerStatusSpeech(page.text);
         return;
       }
@@ -2136,9 +2147,12 @@ class OpenAIRealtimeClient extends EventEmitter {
     let legacyTask;
     let actionInvoked = false;
     const typedOwnerRoute = toolName === 'route_turn' && isOwnerSessionConversation(this.capabilities);
-    if (typedOwnerRoute && this.capabilities.ownerSessionsAvailable === true &&
-        !args._parse_error && !background && !ownerPlanAction) {
-      args = pickerTurn(callerTranscript, args, this.ownerWindowNeedsTarget);
+    if (typedOwnerRoute && !args._parse_error && !background && !ownerPlanAction) {
+      const corrected = this._pickerTurn(callerTranscript, args);
+      if (this.capabilities.ownerSessionsAvailable === true ||
+          (corrected.action === 'list_agent_windows' && isToolAvailable(corrected.action,this.capabilities))) {
+        args = corrected;
+      }
     }
     const replyDetail = args.reply_detail === 'full' ? 'full' : 'brief';
     if (typedOwnerRoute && args.action === 'execute_owner_plan') {

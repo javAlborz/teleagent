@@ -23,7 +23,7 @@ test('combined markers include working-only windows and count split windows just
 });
 test('display corrections are narrow and never create a native action', () => {
   const a = {action:'list_agent_windows', window_filter:'attention'};
-  for (const text of ['What needs my attention?', 'Do we have a session called A or B?',
+  for (const text of ['Do we have a session called A or B?',
     'Read the latest unread reply from Blue.', 'Okay. Tell Blue to proceed.', 'List waiting in Work.',
     'Is there a session named Blue?\nSend a message.', 'Is there a session called Blue in Code?']) {
     assert.equal(pickerTurn(text,a,true), a);
@@ -76,5 +76,23 @@ test('CPU pressure permits only picker in the native owner conversation',() => {
   assert.equal(isToolAvailable('request_owner_instruction',c),false);
   for (const override of [{controllerAvailable:false},{reasonCode:'VOICE_EXECUTION_LOCKED'},{conversationMode:'legacy'}]) {
     assert.equal(isToolAvailable('list_agent_windows',{...c,...override}),false);
+  }
+});
+
+test('only explicit window questions and adjacent follow-ups carry display filters', () => {
+  const wrong = {action:'request_owner_instruction',session_label:'Blue',message:'no'};
+  const prior = {tmux_group:'Lab',window_filter:'working',session_label:'discard'};
+  for (const [words,filter] of [['What needs my attention?', 'attention'],['List waiting or unread windows','attention'],
+    ['Which agents are waiting for my input?', 'waiting'], ['Show me working windows','working'],
+    ['Which windows have unread replies?', 'unread']]) {
+    assert.deepEqual(pickerTurn(words,wrong,false), {action:'list_agent_windows',window_filter:filter});
+  }
+  for (const text of ['just waiting', 'and the waiting ones?', 'What about waiting windows?']) {
+    assert.deepEqual(pickerTurn(text,wrong,true,prior),{action:'list_agent_windows',window_filter:'waiting',tmux_group:'Lab'});
+    assert.equal(pickerTurn(text,wrong,false,prior),wrong);
+  }
+  for (const text of ['Next windows and send it', 'Read my unread replies', 'Just waiting\nmore', 'More about Blue',
+    'Say that again to Blue', 'Start over and send it', 'List waiting in Work']) {
+    assert.equal(pickerTurn(text,wrong,true,prior),wrong);
   }
 });

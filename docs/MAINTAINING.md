@@ -192,6 +192,14 @@ working and unread flags. A split window counts once per flag. The totals
 can overlap. Missing, mismatched and older than 20 second observations have
 unknown status. No marker makes a claim about completion or native identity.
 
+After a window query, try “just waiting”, “what about unread?” or “and
+the working ones?”. These immediate follow-ups keep the exact group or
+window filter. “Next windows” advances, “repeat that” checks the same
+page again and “first page” starts over. A changed list starts again
+with a spoken notice. A failed check clears the page. A late result
+after an interruption cannot replace the new page. None of these phrases
+selects a native agent.
+
 The phone accepts an empty windows request and filters the bounded response
 locally. A caller can narrow it by exact group or window and say “next
 windows” to continue an unchanged list. CPU pressure alone can leave this
