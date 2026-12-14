@@ -1902,6 +1902,78 @@ test('named lookup, combined status and acknowledgment survive incorrect model c
   assert.deepEqual(client.ownerTaskMemory.value.tasks,[]);
 });
 
+test('a fresh CPU refusal still permits an exact picker request without a native read',async t => {
+  const calls = [];
+  const capabilities = {controllerAvailable:true,conversationMode:'owner_sessions',ownerSessionsAvailable:true};
+  const client = await createConnectedClient({capabilities,
+    refreshCapabilities:async () => ({...capabilities,ownerSessionsAvailable:false,reasonCode:'OWNER_HOST_RESOURCE_PRESSURE'}),
+    refreshOwnerSessionContext:async () => {calls.push('native');},
+    ownerDecisionRouter:{decide:async () => {calls.push('model');}},
+    toolHandler:async (name,args) => {
+      calls.push([name,args]);
+      return {success:true,result:{query:args,total:1,unknown:0,windows:[]}};
+    }});
+  t.after(() => client.close());
+  client.prepareCallerTurn('What needs my attention?');
+  client.requestRoutedResponse();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls,[['list_agent_windows',{window_filter:'attention'}]]);
+  assert.match(client.nextVerifiedSpeech.text,/waiting or unread/);
+});
+
+test('picker pages preserve the group and recheck markers on replay, changes and failure',async t => {
+  const calls = [];
+  let spoken, failed = false, first = 'Item0';
+  const client = await createConnectedClient({capabilities:{controllerAvailable:true,
+    conversationMode:'owner_sessions',ownerSessionsAvailable:true},toolHandler:async (name,args) => {
+      assert.equal(name,'list_agent_windows');
+      calls.push(args);
+      if (failed) return {success:false,code:'OWNER_WINDOWS_UNAVAILABLE'};
+      return {success:true,result:{query:args,total:7,unknown:0,windows:Array.from({length:7},(_,i) =>
+        ({name:i ? 'Item'+i : first,groups:['Lab'],split:false,panes:[{agent:'codex',flags:{waiting:true,unread:true}}]}))}};
+    }});
+  t.after(() => client.close());
+  client._requestOwnerStatusSpeech = text => {spoken=text;};
+  const turn = async (text,args={action:'request_owner_instruction',session_label:'wrong',message:'never'}) => {
+    client.prepareCallerTurn(text);
+    await client._handleResponseDone({output:[{type:'function_call',name:'route_turn',call_id:'test'+calls.length,
+      arguments:JSON.stringify(args)}]});
+    return spoken;
+  };
+  const q = {window_filter:'attention',tmux_group:'Lab'};
+  assert.match(await turn('What needs attention in Lab?',{action:'list_agent_windows',...q}),/Item0.*remaining 2/);
+  assert.match(await turn('Next windows.'),/Item5.*Item6/);
+  assert.match(await turn('Say that again.'),/Item5.*Item6/);
+  first='Changed';
+  assert.match(await turn('Repeat that.'),/list changed.*Changed/);
+  assert.match(await turn('Just unread.'),/Changed/);
+  failed=true;
+  assert.match(await turn('More.'),/could not be verified/);
+  assert.deepEqual(calls,[q,q,q,q,...Array(2).fill({window_filter:'unread',tmux_group:'Lab'})]);
+  assert.equal(client.ownerWindowQuery,null);
+  assert.equal(client.ownerWindowCursor,null);
+  assert.deepEqual(client.ownerTaskMemory.value.tasks,[]);
+});
+
+test('an interrupted picker request cannot speak or replace the next turn cursor',async t => {
+  let finish;
+  const client = await createConnectedClient({capabilities:{controllerAvailable:true,
+    conversationMode:'owner_sessions',ownerSessionsAvailable:true},toolHandler:async () =>
+    new Promise(resolve=>{finish=resolve;})});
+  t.after(() => client.close());
+  let spoken = 0;
+  client._requestOwnerStatusSpeech = () => {spoken++;};
+  client.prepareCallerTurn('List waiting windows.');
+  const response = client._handleResponseDone({output:[{type:'function_call',name:'route_turn',call_id:'late',
+    arguments:JSON.stringify({action:'list_agent_windows',window_filter:'waiting'})}]});
+  await new Promise(resolve=>setImmediate(resolve));
+  client.prepareCallerTurn('Never mind.');
+  finish({success:true,result:{query:{window_filter:'waiting'},total:0,unknown:0,windows:[]}});
+  await response;
+  assert.equal(spoken,0);
+  assert.equal(client.ownerWindowCursor,undefined);
+});
+
 test('after a window query a pronoun cannot read from an old selection or target a plan',async t => {
   const client = await createConnectedClient({capabilities:{controllerAvailable:true,
     conversationMode:'owner_sessions',ownerSessionsAvailable:true},ownerSessionLabels:['Lab A']});
