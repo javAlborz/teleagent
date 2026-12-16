@@ -27,8 +27,11 @@ ROLES = ('pbx', 'voice', 'controller')
 def sip(address, password):
     return f"""[transport]
 type=transport
-protocol=udp
-bind=0.0.0.0:5060
+protocol=tls
+bind=0.0.0.0:5061
+method=tlsv1_2
+cert_file=/etc/asterisk/private/sip.crt
+priv_key_file=/etc/asterisk/private/sip.key
 external_signaling_address={address}
 external_media_address={address}
 local_net=127.0.0.0/8
@@ -37,6 +40,8 @@ local_net=127.0.0.0/8
 type=endpoint
 context=handset
 transport=transport
+media_encryption=sdes
+media_encryption_optimistic=no
 auth=phone
 aors=1001
 disallow=all
@@ -60,11 +65,29 @@ remove_existing=yes
 """
 
 
-def certificate(state):
+def certificate(state, name='server'):
     subprocess.run(['openssl', 'req', '-new', '-newkey', 'ec', '-pkeyopt',
                     'ec_paramgen_curve:prime256v1', '-x509', '-nodes', '-days', '365',
-                    '-subj', '/CN=teleagent-status', '-keyout', state / 'server.key',
-                    '-out', state / 'server.crt'], check=True, stderr=subprocess.DEVNULL)
+                    '-subj', '/CN=teleagent-status', '-addext', 'subjectAltName=IP:127.0.0.1',
+                    '-keyout', state / (name + '.key'),
+                    '-out', state / (name + '.crt')], check=True, stderr=subprocess.DEVNULL)
+
+
+def phone_credentials(root, address):
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        folder = Path(tmp)
+        if address == '127.0.0.1':
+            certificate(folder, 'sip')
+        else:
+            device.tls_identity(address, folder / 'sip.crt', folder / 'sip.key')
+        for name in ('sip.key', 'sip.crt'):
+            file = folder / name
+            file.chmod(0o600)
+            os.chown(file, 20101, 20101)
+        (root / 'private').mkdir(exist_ok=True, mode=0o700)
+        os.chown(root / 'private', 20101, 20101)
+        for name in ('sip.key', 'sip.crt'):
+            (folder / name).replace(root / 'private' / name)
 
 
 def initialize(path, address, key, password=None):
@@ -75,6 +98,7 @@ def initialize(path, address, key, password=None):
         directory.chmod(0o755 if name == 'inventory' else 0o700)
         os.chown(directory, 20103, 20103)
     certificate(path / 'state')
+    phone_credentials(path, address)
     (path / 'state/lock').touch(mode=0o600)
     for cert in (path / 'state').iterdir():
         os.chown(cert, 20103, 20103)
@@ -85,14 +109,14 @@ def initialize(path, address, key, password=None):
     save(path / 'provider', key.encode())
     os.chown(path / 'pjsip.conf', 20101, 20101)
     os.chown(path / 'provider', 20102, 20102)
-    save(path / 'host', encode({'schema': 1, 'ADDRESS': address,
+    save(path / 'host', encode({'schema': 2, 'ADDRESS': address,
                                 'MODE': 'realtime' if key else 'echo'}))
 
 
 def settings():
     check(ROOT.is_dir() and ROOT.stat().st_uid == 0 and not ROOT.stat().st_mode & 0o077)
     config = json.loads((ROOT / 'host').read_bytes())
-    check(config.pop('schema') == 1)
+    check(config.pop('schema') == 2)
     check(config['MODE'] in ('echo', 'realtime'))
     address = config['ADDRESS']
     if address == '127.0.0.1':
@@ -186,7 +210,7 @@ def restore(directory):
     config = json.loads((directory / 'host').read_bytes())
     key = (directory / 'provider').read_text()
     address = tailnet() if key else '127.0.0.1'
-    check(config == {'schema': 1, 'ADDRESS': address, 'MODE': 'realtime' if key else 'echo'})
+    check(config == {'schema': 2, 'ADDRESS': address, 'MODE': 'realtime' if key else 'echo'})
     with tempfile.TemporaryDirectory(dir=ROOT.parent) as temp:
         path = Path(temp) / 'new'
         initialize(path, address, key, (directory / 'password').read_text())

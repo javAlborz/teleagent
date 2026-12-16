@@ -17,7 +17,7 @@ jobs:
           persist-credentials: false
       - name: Test synthetic pairing, status and media
         run: |
-          sudo apt-get install -y --no-install-recommends python3-websockets
+          sudo apt-get install -y --no-install-recommends python3-websockets python3-pylibsrtp
           /usr/bin/python3 -B -m unittest discover -s portable
       - name: Build, test a loopback call, recover and export offline inputs
         run: PILOT_CHECK=1 bash portable/build-lab.sh

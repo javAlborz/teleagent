@@ -24,10 +24,11 @@ services:
         condition: service_healthy
     networks: [sip, media]
     ports:
-      - "${ADDRESS:?}:5060:5060/udp"
+      - "${ADDRESS:?}:5061:5061/tcp"
       - "${ADDRESS:?}:18000-18009:18000-18009/udp"
     volumes:
       - "${DATA:?}/pjsip.conf:/etc/asterisk/pjsip.conf:ro"
+      - "${DATA:?}/private:/etc/asterisk/private:ro"
     healthcheck:
       test: ["CMD-SHELL", "asterisk -rx 'pjsip show endpoint 1001' | grep -q 'phone/1001' && asterisk -rx 'core show application AudioSocket' | grep -q 'AudioSocket('"]
       interval: 5s

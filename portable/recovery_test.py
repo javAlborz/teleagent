@@ -14,7 +14,7 @@ def run():
     cli = Path(__file__).with_name('teleagent')
     app = runpy.run_path(str(cli))
     check(json.loads((ROOT / 'host').read_bytes()) ==
-          {'ADDRESS': HOST, 'MODE': 'echo', 'schema': 1})
+          {'ADDRESS': HOST, 'MODE': 'echo', 'schema': 2})
     prior = (ROOT / 'state/server.crt').read_bytes()
     password = (ROOT / 'password').read_bytes()
     backup = Path(subprocess.check_output([cli, 'backup'], text=True).strip())
