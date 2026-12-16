@@ -17,8 +17,13 @@ def run():
           {'ADDRESS': HOST, 'MODE': 'echo', 'schema': 2})
     prior = (ROOT / 'state/server.crt').read_bytes()
     password = (ROOT / 'password').read_bytes()
+    subprocess.run([cli, 'rotate', 'device'], check=True)
+    check((ROOT / 'password').read_bytes() != password)
+    password = (ROOT / 'password').read_bytes()
+    handset()
     backup = Path(subprocess.check_output([cli, 'backup'], text=True).strip())
     check(backup.parent == ROOT and not (backup / 'state').exists())
+    check((backup / 'phone.db').stat().st_size > 0)
     app['compose'](app['release_state']()['current'], 'down')
     saved = Path(tempfile.mkdtemp(dir=ROOT.parent)) / 'original'
     ROOT.rename(saved)

@@ -2,6 +2,7 @@
 """Portable pilot operator. Run server commands on a dedicated Docker host."""
 import argparse
 import asyncio
+import base64
 import getpass
 import hashlib
 import ipaddress
@@ -200,6 +201,24 @@ def activate(release, old=None):
         raise
 
 
+def ledger_snapshot(destination):
+    # Read as the controller account. Never follow a controller-controlled
+    # SQLite path with the host operator's privileges.
+    code = """import base64, sqlite3
+db = sqlite3.connect('file:/state/phone.db?mode=ro', uri=True, timeout=1)
+if db.execute('PRAGMA quick_check').fetchone() != ('ok',):
+    raise SystemExit(1)
+copy = sqlite3.connect(':memory:')
+db.backup(copy)
+print(base64.b64encode(copy.serialize()).decode())
+"""
+    result = compose(release_state()['current'], 'exec', '-T', 'controller',
+                     'python3', '-I', '-B', '-c', code, capture=True)
+    data = base64.b64decode(result.strip(), validate=True)
+    check(data.startswith(b'SQLite format 3') and len(data) <= 64 * 1024 * 1024)
+    save(destination / 'phone.db', data)
+
+
 def backup():
     # Keep one local recovery copy per explicit checkpoint. Never include a
     # reusable pairing capability or an expiring observation.
@@ -207,6 +226,7 @@ def backup():
     for name in ('host', 'release', 'password', 'provider'):
         shutil.copyfile(ROOT / name, destination / name)
     shutil.copytree(ROOT / 'versions', destination / 'versions')
+    ledger_snapshot(destination)
     save(destination / 'checksums', encode(checksums(destination)))
     print(destination)
     return destination
@@ -234,11 +254,62 @@ def restore(directory):
     with tempfile.TemporaryDirectory(dir=ROOT.parent) as temp:
         path = Path(temp) / 'new'
         initialize(path, address, key, (directory / 'password').read_text())
+        save(path / 'state/phone.db', (directory / 'phone.db').read_bytes())
+        os.chown(path / 'state/phone.db', 20103, 20103)
         shutil.copytree(directory / 'versions', path / 'versions')
         shutil.copyfile(directory / 'release', path / 'release')
         path.rename(ROOT)
     compose(release_state()['current'], 'up', '--detach', '--wait', '--wait-timeout', '70')
     print('Restored. Pair the bridge again.')
+
+
+def upgrade_legacy():
+    check(ROOT.stat().st_uid == 0 and not ROOT.stat().st_mode & 0o077 and not ROOT.is_symlink())
+    config = json.loads((ROOT / 'host').read_bytes())
+    if config.get('schema') != 1:
+        return False
+    # Never reactivate the old UDP profile on failure. Preserve its complete
+    # state next to the new installation and issue new credentials.
+    active = subprocess.check_output(['docker', 'ps', '-q', '--filter',
+                                      'label=com.docker.compose.project=teleagent-portable-lab'])
+    check(not active.strip())
+    provider = (ROOT / 'provider').read_text()
+    address = tailnet() if provider else '127.0.0.1'
+    check(config == {'schema': 1, 'ADDRESS': address, 'MODE': 'realtime' if provider else 'echo'})
+    with tempfile.TemporaryDirectory(dir=ROOT.parent) as folder:
+        path = Path(folder) / 'new'
+        initialize(path, address, provider)
+        old = Path(tempfile.mkdtemp(prefix='teleagent-schema1-', dir=ROOT.parent)) / 'original'
+        ROOT.rename(old)
+        try:
+            path.rename(ROOT)
+        except BaseException:
+            old.rename(ROOT)
+            raise
+    print('Previous state retained at', old)
+    activate(stage())
+    print('Migrated to TLS. Pair again and provision a fresh handset.')
+    return True
+
+
+def rotate(config, current, kind):
+    service = 'pbx'
+    if kind == 'device':
+        password = secrets.token_hex(24)
+        save(ROOT / 'pjsip.conf', sip(config['ADDRESS'], password).encode())
+        os.chown(ROOT / 'pjsip.conf', 20101, 20101)
+        save(ROOT / 'password', password.encode())
+    elif kind == 'tls':
+        phone_credentials(ROOT, config['ADDRESS'])
+    else:
+        check(kind == 'provider' and config['MODE'] == 'realtime' and sys.stdin.isatty())
+        key = getpass.getpass('New Realtime API key: ').strip()
+        check(re.fullmatch(r'[A-Za-z0-9_.-]{16,512}', key))
+        save(ROOT / 'provider', key.encode())
+        os.chown(ROOT / 'provider', 20102, 20102)
+        service = 'voice'
+    compose(current, 'up', '--detach', '--force-recreate', '--no-deps', '--wait',
+            '--wait-timeout', '70', service)
 
 
 def install(args):
@@ -264,6 +335,8 @@ def server(args):
         return restore(args.directory)
     if args.command == 'relay' and args.action == 'pair':
         return pair_relay()
+    if args.command == 'upgrade' and upgrade_legacy():
+        return
     config = settings()
     state = ROOT / 'state'
     if args.command == 'relay':
@@ -299,19 +372,24 @@ def server(args):
     if args.command == 'doctor':
         compose(current, 'ps')
         print('Mode', config['MODE'])
+        print('Session pairing present', (state / 'relay/bound').is_file())
+        subprocess.run(['openssl', 'x509', '-in', ROOT / 'private/sip.crt', '-noout',
+                        '-enddate', '-checkend', '86400'], check=True)
         try:
             print('Fresh status rows', len(snapshot(ROOT / 'inventory/current')))
         except (OSError, ValueError, KeyError, TypeError):
             print('No fresh bridge snapshot')
     elif args.command == 'backup':
         backup()
-    elif args.command in ('upgrade', 'rollback'):
+    elif args.command in ('upgrade', 'rollback', 'rotate'):
         output = compose(current, 'exec', '-T', 'pbx', 'asterisk', '-rx',
                          'core show channels count', capture=True)
         check('0 active channels' in output.splitlines())
         if args.command == 'rollback':
             check(live['previous'])
         backup()
+        if args.command == 'rotate':
+            return rotate(config, current, args.kind)
         activate(stage() if args.command == 'upgrade' else live['previous'], current)
 
 
@@ -337,6 +415,7 @@ def main():
     commands.add_parser('install').add_argument('--lab', action='store_true',
                                                help='loopback echo with no provider key')
     commands.add_parser('restore').add_argument('directory', type=Path)
+    commands.add_parser('rotate').add_argument('kind', choices=['device', 'tls', 'provider'])
     for name in ('doctor', 'retry', 'upgrade', 'rollback', 'backup'):
         commands.add_parser(name)
     commands.add_parser('device').add_argument('action', choices=['add'])

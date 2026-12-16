@@ -62,3 +62,25 @@ jobs:
           PY
           cmp unsigned-lab-inputs-{a,b}/lab.tar
           echo 'Unsigned lab replicas match. No signing authority.'
+  inventory:
+    needs: portable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: unsigned-lab-inputs-a
+          path: inputs
+      - name: Inventory the unsigned images and record security findings
+        run: bash portable/audit-lab.sh inputs/lab.tar
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: pilot-scan-evidence
+          path: |
+            ${{ runner.temp }}/portable-audit/summary.json
+            ${{ runner.temp }}/portable-audit/*-packages.json
+          retention-days: 7
+          if-no-files-found: error
