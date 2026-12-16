@@ -1,0 +1,255 @@
+#!/usr/bin/python3 -B
+"""Portable pilot operator. Run server commands on a dedicated Docker host."""
+import argparse
+import getpass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import bridge
+import controller
+import device
+from inventory import check, encode, save, snapshot
+
+ROOT = Path('/var/lib/teleagent-portable-lab')
+SOURCE = Path(__file__).resolve().parent
+ROLES = ('pbx', 'voice', 'controller')
+
+
+def sip(address, password):
+    return f"""[transport]
+type=transport
+protocol=udp
+bind=0.0.0.0:5060
+external_signaling_address={address}
+external_media_address={address}
+local_net=127.0.0.0/8
+
+[1001]
+type=endpoint
+context=handset
+transport=transport
+auth=phone
+aors=1001
+disallow=all
+allow=ulaw
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+media_address={address}
+
+[phone]
+type=auth
+auth_type=userpass
+username=1001
+password={password}
+
+[1001]
+type=aor
+max_contacts=1
+remove_existing=yes
+"""
+
+
+def certificate(state):
+    subprocess.run(['openssl', 'req', '-new', '-newkey', 'ec', '-pkeyopt',
+                    'ec_paramgen_curve:prime256v1', '-x509', '-nodes', '-days', '365',
+                    '-subj', '/CN=teleagent-status', '-keyout', state / 'server.key',
+                    '-out', state / 'server.crt'], check=True, stderr=subprocess.DEVNULL)
+
+
+def initialize(path, address, key):
+    path.mkdir(mode=0o700)
+    for name in ('state', 'inventory'):
+        directory = path / name
+        directory.mkdir(mode=0o755)
+        directory.chmod(0o755 if name == 'inventory' else 0o700)
+        os.chown(directory, 20103, 20103)
+    certificate(path / 'state')
+    for cert in (path / 'state').iterdir():
+        os.chown(cert, 20103, 20103)
+    password = secrets.token_hex(24)
+    save(path / 'password', password.encode())
+    save(path / 'pjsip.conf', sip(address, password).encode())
+    save(path / 'provider', key.encode())
+    os.chown(path / 'pjsip.conf', 20101, 20101)
+    os.chown(path / 'provider', 20102, 20102)
+    save(path / 'host', encode({'schema': 1, 'ADDRESS': address,
+                                'MODE': 'realtime' if key else 'echo'}))
+
+
+def settings():
+    check(ROOT.is_dir() and ROOT.stat().st_uid == 0 and not ROOT.stat().st_mode & 0o077)
+    config = json.loads((ROOT / 'host').read_bytes())
+    check(config.pop('schema') == 1)
+    check(config['MODE'] in ('echo', 'realtime'))
+    address = config['ADDRESS']
+    if address == '127.0.0.1':
+        check(config['MODE'] == 'echo')
+    else:
+        check(ipaddress.ip_address(address) in bridge.PRIVATE and address == tailnet())
+    return config
+
+
+def tailnet():
+    address = subprocess.check_output(['tailscale', 'ip', '-4'], text=True).strip()
+    check(ipaddress.ip_address(address) in bridge.PRIVATE)
+    return address
+
+
+def compose(release, *args, capture=False):
+    env = {'PATH': os.environ['PATH'], 'HOME': '/root', 'DATA': str(ROOT), **settings()}
+    version = ROOT / 'versions' / release
+    for role, digest in json.loads((version / 'images').read_bytes()).items():
+        check(role in ROLES and re.fullmatch('sha256:[a-f0-9]{64}', digest))
+        tag = 'teleagent-lab-' + role + ':' + digest[7:]
+        check(image_id(tag) == digest)
+        env[role.upper()] = tag
+    return subprocess.run(['docker', 'compose', '--env-file', '/dev/null',
+                           '-f', version / 'compose.yaml', *args], env=env, check=True,
+                          capture_output=capture, text=True).stdout
+
+
+def image_id(tag):
+    return subprocess.check_output(['docker', 'image', 'inspect', '-f', '{{.Id}}', tag],
+                                   text=True).strip()
+
+
+def stage():
+    images = {}
+    for role in ROLES:
+        name = 'teleagent-lab-' + role
+        digest = image_id(name + ':1')
+        check(re.fullmatch('sha256:[a-f0-9]{64}', digest))
+        subprocess.run(['docker', 'tag', digest, name + ':' + digest[7:]], check=True)
+        images[role] = digest
+    directory = ROOT / 'versions'
+    directory.mkdir(exist_ok=True)
+    version = Path(tempfile.mkdtemp(dir=directory, prefix='pilot-'))
+    save(version / 'images', encode(images))
+    shutil.copyfile(SOURCE / 'compose.yaml', version / 'compose.yaml')
+    return version.name
+
+
+def release_state():
+    return json.loads((ROOT / 'release').read_bytes())
+
+
+def activate(release, old=None):
+    try:
+        compose(release, 'up', '--detach', '--wait', '--wait-timeout', '70')
+        save(ROOT / 'release', encode({'current': release, 'previous': old}))
+    except BaseException:
+        if old:
+            compose(old, 'up', '--detach', '--wait', '--wait-timeout', '70')
+        raise
+
+
+def backup():
+    # Keep one local recovery copy per explicit checkpoint. Never include a
+    # reusable pairing capability or an expiring observation.
+    destination = Path(tempfile.mkdtemp(prefix='backup-', dir=ROOT))
+    for name in ('host', 'release', 'password', 'provider', 'pjsip.conf'):
+        shutil.copyfile(ROOT / name, destination / name)
+    for name in ('server.crt', 'server.key'):
+        shutil.copyfile(ROOT / 'state' / name, destination / name)
+    shutil.copytree(ROOT / 'versions', destination / 'versions')
+    print(destination)
+    return destination
+
+
+def install(args):
+    check(not ROOT.exists())
+    address = '127.0.0.1' if args.lab else tailnet()
+    key = ''
+    if not args.lab:
+        check(sys.stdin.isatty())
+        key = getpass.getpass('Realtime API key: ').strip()
+        check(re.fullmatch(r'[A-Za-z0-9_.-]{16,512}', key))
+    with tempfile.TemporaryDirectory(dir=ROOT.parent) as temp:
+        path = Path(temp) / 'new'
+        initialize(path, address, key)
+        path.rename(ROOT)
+    activate(stage())
+
+
+def server(args):
+    check(os.geteuid() == 0)
+    if args.command == 'install':
+        return install(args)
+    config = settings()
+    state = ROOT / 'state'
+    if args.command == 'bridge':
+        if args.action == 'invite':
+            check(sys.stdout.isatty())
+            token = controller.invite(config['ADDRESS'], state)
+            # Do not follow links inside a directory writable by the controller.
+            with os.fdopen(os.open(state / 'invite', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as fd:
+                os.fchown(fd.fileno(), 20103, 20103)
+            print(token)
+        else:
+            controller.revoke(state, ROOT / 'inventory/current')
+        return
+    if args.command == 'device':
+        return device.add(config['ADDRESS'], (ROOT / 'password').read_text())
+    if args.command == 'retry':
+        check(not (ROOT / 'release').exists())
+        return activate(stage())
+    live = release_state()
+    current = live['current']
+    if args.command == 'doctor':
+        compose(current, 'ps')
+        print('Mode', config['MODE'])
+        try:
+            print('Fresh status rows', len(snapshot(ROOT / 'inventory/current')))
+        except (OSError, ValueError, KeyError, TypeError):
+            print('No fresh bridge snapshot')
+    elif args.command == 'backup':
+        backup()
+    elif args.command in ('upgrade', 'rollback'):
+        output = compose(current, 'exec', '-T', 'pbx', 'asterisk', '-rx',
+                         'core show channels count', capture=True)
+        check('0 active channels' in output.splitlines())
+        if args.command == 'rollback':
+            check(live['previous'])
+        backup()
+        activate(stage() if args.command == 'upgrade' else live['previous'], current)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('install').add_argument('--lab', action='store_true',
+                                               help='loopback echo with no provider key')
+    for name in ('doctor', 'retry', 'upgrade', 'rollback', 'backup'):
+        commands.add_parser(name)
+    commands.add_parser('device').add_argument('action', choices=['add'])
+    actions = commands.add_parser('bridge').add_subparsers(dest='action', required=True)
+    for name in ('invite', 'pair', 'run', 'revoke'):
+        actions.add_parser(name)
+    sub = actions.add_parser('install')
+    sub.add_argument('--workspace', action='append', required=True)
+    sub.add_argument('--exclude', action='append', default=[])
+    sub.add_argument('--tmux', action='store_true')
+    args = parser.parse_args()
+    if args.command == 'bridge' and args.action in ('install', 'pair', 'run'):
+        bridge.command(args)
+    else:
+        server(args)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        sys.exit('Portable command failed (' + type(exc).__name__ + '). Check setup and service health.')

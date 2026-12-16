@@ -1,0 +1,72 @@
+name: teleagent-portable-lab
+x-restricted: &restricted
+  read_only: true
+  restart: unless-stopped
+  pull_policy: never
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+  mem_limit: 384m
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+  logging:
+    driver: local
+    options:
+      max-size: "2m"
+      max-file: "2"
+
+services:
+  pbx:
+    <<: *restricted
+    image: ${PBX:?}
+    depends_on:
+      voice:
+        condition: service_healthy
+    networks: [sip, media]
+    ports:
+      - "${ADDRESS:?}:5060:5060/udp"
+      - "${ADDRESS:?}:18000-18009:18000-18009/udp"
+    volumes:
+      - "${DATA:?}/pjsip.conf:/etc/asterisk/pjsip.conf:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "asterisk -rx 'pjsip show endpoint 1001' | grep -q '1001/1001' && asterisk -rx 'core show application AudioSocket' | grep -q 'AudioSocket('"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+
+  voice:
+    <<: *restricted
+    image: ${VOICE:?}
+    networks: [egress, media]
+    environment:
+      MODE: ${MODE:?}
+    volumes:
+      - "${DATA:?}/inventory:/inventory:ro"
+      - "${DATA:?}/provider:/run/provider:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q ':2384 .* 0A ' /proc/net/tcp"]
+      interval: 3s
+      timeout: 2s
+      retries: 6
+
+  controller:
+    <<: *restricted
+    image: ${CONTROLLER:?}
+    networks: [bridge]
+    ports:
+      - "${ADDRESS:?}:9443:9443/tcp"
+    volumes:
+      - "${DATA:?}/state:/state"
+      - "${DATA:?}/inventory:/inventory"
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q ':24E3 .* 0A ' /proc/net/tcp"]
+      interval: 3s
+      timeout: 2s
+      retries: 6
+
+networks:
+  media:
+    internal: true
+  egress: {}
+  sip: {}
+  bridge: {}
