@@ -1,6 +1,6 @@
 FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS pbx
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends asterisk \
-    && test -f /usr/lib/asterisk/modules/app_audiosocket.so \
+    && test -f /usr/lib/x86_64-linux-gnu/asterisk/modules/app_audiosocket.so \
     && rm -rf /var/lib/apt/lists/* /etc/asterisk/* \
     && chmod 755 /etc/asterisk /var/lib/asterisk /var/spool/asterisk
 COPY pbx/ /etc/asterisk/
