@@ -1,0 +1,30 @@
+FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS base
+RUN apt-get -o Acquire::Retries=4 -o Acquire::By-Hash=force update
+
+FROM base AS pbx
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends asterisk \
+    && test -f /usr/lib/x86_64-linux-gnu/asterisk/modules/app_audiosocket.so \
+    && rm -rf /var/lib/apt/lists/* /etc/asterisk/* \
+    && chmod 755 /etc/asterisk /var/lib/asterisk /var/spool/asterisk
+COPY pbx/ /etc/asterisk/
+RUN cd /etc/asterisk && touch acl.conf udptl.conf features.conf pjproject.conf ccss.conf \
+    && printf '[general]\nenable=no\n' > cdr.conf && cp cdr.conf cel.conf \
+    && printf '[general]\ncountry=us\n[us]\ndescription=United States\n' > indications.conf
+USER 20101:20101
+ENTRYPOINT ["/usr/sbin/asterisk","-f","-g","-C","/etc/asterisk/asterisk.conf"]
+
+FROM base AS python
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3
+
+FROM python AS voice
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates python3 python3-websockets \
+    && rm -rf /var/lib/apt/lists/*
+COPY voice.py inventory.py /opt/
+USER 20102:20102
+ENTRYPOINT ["python3","-B","/opt/voice.py"]
+
+FROM python AS controller
+RUN rm -rf /var/lib/apt/lists/*
+COPY controller.py inventory.py /opt/
+USER 20103:20103
+ENTRYPOINT ["python3","-B","/opt/controller.py"]

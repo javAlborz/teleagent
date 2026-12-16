@@ -1,0 +1,29 @@
+name: Offline portable pilot
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['portable/**', '.github/workflows/portable-test.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Test synthetic pairing, status and media
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-websockets
+          /usr/bin/python3 -B -m unittest discover -s portable
+      - name: Build, test a loopback call, recover and export offline inputs
+        run: PILOT_CHECK=1 bash portable/build-lab.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: unsigned-lab-inputs
+          path: ${{ runner.temp }}/lab.tar
+          retention-days: 2
+          if-no-files-found: error
