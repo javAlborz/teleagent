@@ -42,6 +42,8 @@ function windowQuery(raw, args, now = Date.now()) {
   else if (filter === 'marked') windows = windows.filter(w => bits.some(k => has(w,k)));
   else if (filter !== 'all') windows = windows.filter(w => filter === 'attention'
     ? has(w,'waiting') || has(w,'unread') : has(w,filter));
+  // Keep the source order within each class, including across page boundaries.
+  if (filter === 'attention') windows.sort((a,b) => Number(has(b,'waiting')) - Number(has(a,'waiting')));
   const query = {window_filter: filter, ...(args.tmux_group ? {tmux_group:args.tmux_group} : {}),
     ...(args.window_name ? {window_name:args.window_name} : {})};
   return {query, total, counts, unknown, windows};
@@ -60,15 +62,24 @@ function windowSpeech(result, previous, continuing) {
   else if (query.window_filter === 'summary') {
     text = `Of ${total} agent windows, ${counts.waiting} need input, ${counts.working} show work in progress and ${counts.unread} have unread output.`;
   } else if (shown.length) {
+    let heading = '';
     const descriptions = shown.map(w => {
+      let prefix = '';
+      if (query.window_filter === 'attention') {
+        const next = w.panes.some(p => p.flags?.waiting) ? 'Waiting for input.' : 'Unread output.';
+        if (next !== heading) prefix = next + ' ';
+        heading = next;
+      }
       const flags = w.panes.map(p => {
         const labels = p.flags ? bits.filter(k => p.flags[k]) : ['status unknown'];
         return p.agent + ' ' + (labels.join(' and ') || 'no marker');
       });
-      return [w.name || 'Unnamed window', w.groups.slice(0,2).join(' and '), ...(w.split ? ['split'] : []),
+      return prefix + [w.name || 'Unnamed window', w.groups.slice(0,2).join(' and '), ...(w.split ? ['split'] : []),
         ...flags.slice(0,3), ...(flags.length > 3 ? [`and ${flags.length - 3} more panes`] : [])].join(', ');
     });
-    text = 'Tmux windows. ' + descriptions.join('. ') + '.';
+    const intro = query.window_filter === 'attention'
+      ? 'Unread output alone does not show whether input is needed. ' : 'Tmux windows. ';
+    text = intro + descriptions.join('. ') + '.';
   } else if (offset) text = 'There are no more windows in that list.';
   else text = {
     attention: 'No windows show waiting or unread markers.',
@@ -99,6 +110,10 @@ function pickerTurn(text, route, afterWindow, prior) {
   const raw = text.trim().replace(/[.?!]+$/, '').trim();
   const words = raw.toLowerCase().replace(/[.,;]+/g,' ').replace(/\s+/g,' ');
   const respond = response_text => ({action:'respond', response_text});
+  if (/^(?:what (?:are|do) (?:the |those )?(?:tmux |window )(?:markers|symbols|flags|states)(?: mean)?|how many (?:tmux |window )(?:markers|states|flags) are there)$/.test(words) ||
+      (afterWindow && /^(?:are there only (?:two|three|four|2|3|4) (?:states|markers)|what (?:are|is) the other (?:states?|markers?)|what does unread mean|does unread mean (?:done|finished))$/.test(words))) {
+    return respond('There are three markers. A question mark means waiting for input, a spinner means working, and an exclamation mark means unread output. Unread does not prove completion. Clear means no markers. Unknown means status is unavailable.');
+  }
   const show = (filter, scope) => ({action:'list_agent_windows',window_filter:filter,
     ...(scope?.tmux_group && label(scope.tmux_group) ? {tmux_group:scope.tmux_group} : {}),
     ...(scope?.window_name && label(scope.window_name) ? {window_name:scope.window_name} : {})});

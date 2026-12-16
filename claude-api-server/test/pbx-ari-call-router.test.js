@@ -23,6 +23,42 @@ function fixture(t) {
   return { router, ari, operations, approvalAdapter, event };
 }
 
+test('quality samples stay on the bound legs, omit identifiers and stop on departure', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f = fixture(t), reports = [], reads = [];
+  f.router.reportQuality = sample => reports.push(sample);
+  f.ari.rtpStatistics = async id => {
+    reads.push(id);
+    if (id !== 'owner') throw Error('unavailable');
+    return {rxcount:300, rxjitter:0.012, txjitter:-5, txploss:0, rxploss:2,
+      txcount:1.5, rtt:Infinity, local_ssrc:123, address:'private'};
+  };
+  await f.router.event(f.event('StasisStart','owner',['owner','7']),'epoch');
+  t.mock.timers.tick(4000);
+  assert.equal(reads.length,0);
+  const call = f.router.current;
+  await f.router.event(f.event('StasisStart',call.trunkId,['trunk','owner']),'epoch');
+  t.mock.timers.tick(3000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads,['owner',call.trunkId]);
+  assert.deepEqual(reports,[{handset:{rxcount:300,rxjitter:0.012,rxploss:2,txploss:0},trunk:null}]);
+  assert.equal(f.router.locked,false);
+  t.mock.timers.tick(15000);
+  await f.router.stop();
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(45000);
+  assert.equal(reads.length,4);
+  assert.equal(reports.length,1, 'late samples cannot describe a stopped call');
+});
+
+test('RTP statistics use a fixed read with a validated channel ID', async () => {
+  const {PbxAriClient} = require('../pbx-ari-client');
+  const ari = new PbxAriClient({username:'teleagent-attester',password:'x'.repeat(32)});
+  ari._request = (...args) => args;
+  assert.deepEqual(ari.rtpStatistics('one.2'), ['GET','/channels/one.2/rtp_statistics']);
+  assert.throws(() => ari.rtpStatistics('one/other'), /PBX_ARI_IDENTIFIER_INVALID/);
+});
+
 test('router creates only the fixed conductor trunk and binds its exact answered bridge', async (t) => {
   const f = fixture(t);
   await f.router.event(f.event('StasisStart', 'owner', ['owner', '7']), 'epoch');

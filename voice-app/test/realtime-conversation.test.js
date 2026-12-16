@@ -1183,6 +1183,42 @@ test('a cutoff report requests one bounded restatement instead of a generic apol
   await call;
 });
 
+test('a fragment burst requests one repeat, never routes alone and yields to a complete request', async t => {
+  const fixture = createCallFixture(t, {autoDestroyGreeting:false});
+  const call = runRealtimeConversation(fixture.endpoint, fixture.dialog, 'call-fragments', {
+    audioForkServer:fixture.audioForkServer, stateStore:fixture.stateStore, jobBroker:fixture.jobBroker,
+    callerId:'1001', openaiClientFactory:fixture.openaiClientFactory,
+  });
+  while (!fixture.getRealtimeClient()) await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.enable({apis:['setTimeout']});
+  const realtime = fixture.getRealtimeClient();
+  let prompts = 0;
+  realtime.askCallerToRepeat = () => { prompts++; return true; };
+  fixture.audioSession.emit('audio',Buffer.alloc(960));
+  for (const fragment of ['I heard', 'Me', 'Or', 'I am asking']) {
+    realtime.emit('user_transcript',fragment);
+    t.mock.timers.tick(2500);
+  }
+  assert.equal(prompts,1);
+  assert.equal(realtime.queuedResponses.length,0);
+  realtime.emit('user_transcript','Could you');
+  t.mock.timers.tick(600);
+  realtime.emit('user_transcript','list the groups for me?');
+  t.mock.timers.tick(300);
+  assert.equal(realtime.queuedResponses.length,1);
+  realtime.emit('user_transcript','I heard');
+  fixture.dialog.destroy();
+  await call;
+  t.mock.timers.tick(5000);
+  assert.equal(realtime.queuedResponses.length,1);
+  const summary = fixture.stateStore.listAuditEvents({limit:40}).find(e => e.action === 'call_quality').metadata;
+  assert.equal(summary.held,6);
+  assert.equal(summary.repeatRequests,1);
+  assert.equal(summary.frames,1);
+  assert.doesNotMatch(JSON.stringify(summary), /heard|groups/);
+});
+
 test('user response debounce coalesces transcript tails and suppresses backchannels', async (t) => {
   const fixture = createCallFixture(t, { autoDestroyGreeting: false });
   const call = runRealtimeConversation(

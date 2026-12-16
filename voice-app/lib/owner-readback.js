@@ -46,14 +46,42 @@ function spokenReply(text, {detail = 'brief', words = 60, clipped = false} = {})
     selected.push(unit); count += size; characters += unit.length + 1;
   }
   const shortened = selected.length < units.length || clipped;
-  return (selected.join(' ') || 'The reply is too long for a short preview.') +
+  // Only backtrack across whole units. A boundary inside a quoted command
+  // would turn its first half into a different instruction.
+  if (shortened) {
+    while (selected.length && !/[.!?…]["'”’\])]*$/u.test(selected.at(-1))) selected.pop();
+  }
+  if (!selected.length) return 'A partial excerpt would cut off the first sentence. Say read the full reply for more.';
+  return selected.join(' ') +
     (shortened ? ' That is a brief excerpt. Say read the full reply for more.' : '');
 }
 
-function missingSessionSpeech(label, sending = false) {
+// Suggestions are speech only. Never return a selected target or a task.
+function sessionSuggestion(label, {labels = [], transcript = ''} = {}) {
+  const key = value => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const stems = new Set(String(label).toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+  // Only take a name next to a session reference. Free-form message content
+  // must not influence the suggested targets of a failed send.
+  for (const match of String(transcript).toLowerCase().matchAll(/\b([a-z0-9]{4,})\s+(?:agent|session)\b/g)) {
+    stems.add(match[1]);
+  }
+  for (const generic of ['session','sessions','agent','agents','that','this','which','your','latest','last']) {
+    stems.delete(generic);
+  }
+  const matches = [...new Set(labels.slice(0, 32).filter(name =>
+    typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,79}$/.test(name) &&
+    key(name) !== key(label) && [...stems].some(stem => key(name).startsWith(stem))))];
+  if (!matches.length) return '';
+  if (matches.length > 3) return 'Several names are similar. Please say the exact session name.';
+  return 'Did you mean ' + matches.join(' or ') + '?';
+}
+
+function missingSessionSpeech(label, sending = false, context) {
+  const suggestion = sessionSuggestion(label, sending ? {labels:context?.labels} : context);
+  if (suggestion) return `${label}: session not found${sending ? '. Instruction not sent' : ''}. ${suggestion}`;
   return `${label}: session not found${sending ? '; instruction not sent' : ''}. ` +
     'New sessions are discovered between calls. If you just created it, hang up and allow about two minutes before calling again. ' +
     (sending ? 'Which session should receive that message?' : 'Which session do you want to read?');
 }
 
-module.exports = {spokenReply, missingSessionSpeech};
+module.exports = {spokenReply, missingSessionSpeech, sessionSuggestion};

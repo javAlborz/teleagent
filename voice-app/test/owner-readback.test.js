@@ -2,6 +2,33 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {spokenReply, missingSessionSpeech} = require('../lib/owner-readback');
+
+test('trim a partial final sentence without splitting source commands or the full reply', () => {
+  const source = 'One complete sentence. Another point! A broken last sentence needs more room.';
+  assert.equal(spokenReply(source,{words:8}),
+    'One complete sentence. Another point! That is a brief excerpt. Say read the full reply for more.');
+  assert.equal(spokenReply(source,{detail:'full'}),source);
+  assert.doesNotMatch(spokenReply('Keep this. Run `echo first. && echo next` now.',{words:6}),/Run|echo/);
+  assert.doesNotMatch(spokenReply('No final punctuation here',{words:2}),/No final/);
+  assert.equal(spokenReply('Done'), 'Done');
+});
+
+test('missing session candidates are bounded speech hints only for direct and planned actions', () => {
+  const context = {labels:['Radio2','Radio4','Other','bad/name'], transcript:'Read from my radio agent or operator session.'};
+  for (const sending of [true,false]) {
+    const task = {action:sending ? 'request_owner_instruction' : 'inspect_owner_session',
+      session_label:sending ? 'radio session' : 'operator session',state:'failed',result:{code:'OWNER_SESSION_NOT_ENROLLED'}};
+    const speech = renderPlan([task],context);
+    assert.equal(speech,missingSessionSpeech(task.session_label,sending,context));
+    assert.match(speech,/Radio2 or Radio4/);
+    assert.doesNotMatch(speech,/hang up|Other/);
+    assert.equal(speech.includes('Instruction not sent'),sending);
+    assert.equal(task.session_label,sending ? 'radio session' : 'operator session');
+  }
+  assert.match(missingSessionSpeech('radio',false,{labels:['Radio2','radioX','RadioC','radioQ']}),/Several/);
+  assert.match(missingSessionSpeech('none',false,{labels:[]}),/between calls/);
+  assert.doesNotMatch(missingSessionSpeech('operator',true,context), /Radio/);
+});
 const {OwnerTaskMemory, validatePlan, renderPlan, resultSnapshot} = require('../lib/owner-task-plan');
 const {OpenAIRealtimeClient, buildRealtimeRouterTool} = require('../lib/openai-realtime-client');
 const {capabilitiesFromHealth} = require('../lib/controller-capabilities');

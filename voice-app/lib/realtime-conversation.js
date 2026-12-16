@@ -9,6 +9,7 @@ const {OwnerSpeechClient, createOwnerSpeech} = require('./owner-speech');
 const { playbackUrl } = require('./media-playback-urls');
 const { VoiceToolController } = require('./voice-tool-controller');
 const { UNAVAILABLE, readControllerCapabilities, isOwnerSessionConversation } = require('./controller-capabilities');
+const {callQuality, callerPacing} = require('./call-quality');
 const {
   OpenAIRealtimeClient,
   PCM_SAMPLE_RATE,
@@ -451,6 +452,8 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
   let realtime = null;
   let sessionError = null;
   let userResponseTimer = null;
+  const quality = callQuality();
+  const pacing = callerPacing();
   let hangupTimer = null;
   let farewellDeadlineTimer = null;
   let hangupRequested = false;
@@ -482,12 +485,27 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
     userResponseTimer = null;
     return true;
   };
-  const queueDebouncedUserResponse = (purpose = 'user_turn') => {
+  const queueDebouncedUserResponse = (purpose = 'user_turn', pace = 'ready') => {
     cancelQueuedUserResponse();
-    userResponseTimer = setTimeout(() => {
+    const delay = Math.max(configuredResponseDebounceMs, pace === 'hold' ? 2400 : pace === 'short' ? 700 : 0);
+    if (pace === 'hold') quality.hold();
+    let remaining = 20;
+    const finish = () => {
       userResponseTimer = null;
-      if (callActive && !hangupRequested) realtime?.queueUserResponse?.({ purpose });
-    }, configuredResponseDebounceMs);
+      if (!callActive || hangupRequested) return;
+      if (pace !== 'hold') return realtime?.queueUserResponse?.({ purpose });
+      // Only a new, substantive final can turn a held fragment into a request.
+      // Allow the caller to finish even if the next transcription is slow.
+      const speaking = realtime.userSpeaking || realtime.awaitingUserTranscript;
+      if (speaking && remaining-- > 0) {
+        userResponseTimer = setTimeout(finish, 250);
+        return;
+      }
+      realtime.discardPendingUserResponse?.();
+      if (!speaking && !audioSession?.isPlaybackActive?.() && pacing.mayAsk() &&
+          realtime.askCallerToRepeat?.()) quality.repeat();
+    };
+    userResponseTimer = setTimeout(finish, delay);
   };
   const interruptAssistantForSubstantiveTurn = () => {
     const playback = audioSession?.stopPlayback?.() || null;
@@ -895,6 +913,7 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
       });
       const unclear = isLikelyUnclearTranscript(transcript);
       const playbackEcho = duringAssistantPlayback && isLikelyPlaybackEcho(transcript, lastAssistantTranscript);
+      quality.final(transcriptEvent.item_id, transcript.trim().split(/\s+/).length, backchannel || unclear || playbackEcho);
       stateStore.appendEvent({
         voiceThreadId: thread.id,
         realtimeSessionId: realtimeState.id,
@@ -994,8 +1013,12 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
         );
         return;
       }
+      const pace = isOwnerSessionConversation(capabilities) ? pacing.observe(transcript, {
+        answer:realtime.awaitingOwnerMessage,
+        labels:realtime.ownerSessionLabels || ownerSessionContext.labels,
+      }) : 'ready';
       realtime.prepareCallerTurn?.(transcript);
-      queueDebouncedUserResponse('user_turn');
+      queueDebouncedUserResponse('user_turn', pace);
     });
     realtime.on('response.created', (response = {}, meta = {}) => {
       if (meta.purpose !== 'approval_prompt') return;
@@ -1132,7 +1155,8 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
       // playout. Only a completed turn may create a response or dispatch work.
       turnBeganDuringAssistantPlayback = Boolean(audioSession?.isPlaybackActive?.());
     });
-    realtime.on('speech_stopped', () => {
+    realtime.on('speech_stopped', (event = {}) => {
+      quality.stopped(event.item_id);
       // Wait for transcription.completed. An empty turn is ignored quietly.
     });
     realtime.on('response.clipped', (event = {}) => {
@@ -1195,6 +1219,7 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
       });
     });
     realtime.on('transcription.empty', (event = {}) => {
+      quality.final(event.item_id, 0, false);
       turnBeganDuringAssistantPlayback = false;
       logger.info('Realtime transcription completed without text', {
         callUuid,
@@ -1324,7 +1349,10 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
     await realtime.connect();
     stateStore.markRealtimeSessionConnected(realtimeState.id, realtime.sessionId);
 
-    audioHandler = (audio) => realtime.appendAudio(audio);
+    audioHandler = (audio) => {
+      quality.frame();
+      return realtime.appendAudio(audio);
+    };
     audioSession.on('audio', audioHandler);
 
     const queueJobCompletionNotice = (job) => {
@@ -1451,6 +1479,12 @@ async function runRealtimeConversation(endpoint, dialog, callUuid, {
     dialog.off('destroy', onDialogDestroy);
     if (dtmfHandler) endpoint.off('dtmf', dtmfHandler);
     if (audioHandler && audioSession) audioSession.off('audio', audioHandler);
+    if (audioHandler) {
+      try {
+        stateStore.appendAuditEvent({voiceThreadId:thread.id, realtimeSessionId:realtimeState.id,
+          callerId, action:'call_quality', riskLevel:'read_only', metadata:quality.summary()});
+      } catch { logger.warn('Call quality counters unavailable'); }
+    }
     if (completionHandler) jobBroker.off('job.completed', completionHandler);
     if (hangupRequested) {
       jobBroker.cancelPendingApprovals?.(
