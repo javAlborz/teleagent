@@ -1,10 +1,18 @@
 FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS base
-RUN apt-get -o Acquire::Retries=4 -o Acquire::By-Hash=force update
+COPY --from=trust /ca-certificates.crt /opt/apt-trust.crt
+COPY snapshot.sha256 /opt/
+RUN rm /etc/apt/sources.list.d/ubuntu.sources \
+    && for suite in noble noble-updates noble-security; do \
+        echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261216T060000Z/ $suite main universe" >>/etc/apt/sources.list; \
+    done \
+    && printf 'Acquire::https::CaInfo "/opt/apt-trust.crt";\nAcquire::Retries "4";\nAcquire::By-Hash "no";\n' >/etc/apt/apt.conf.d/99portable \
+    && apt-get --error-on=any update \
+    && cd /var/lib/apt/lists && sha256sum --check /opt/snapshot.sha256
 
 FROM base AS pbx
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends asterisk \
     && test -f /usr/lib/x86_64-linux-gnu/asterisk/modules/app_audiosocket.so \
-    && rm -rf /var/lib/apt/lists/* /etc/asterisk/* \
+    && rm -rf /var/lib/apt/lists/* /etc/asterisk/* /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable \
     && chmod 755 /etc/asterisk /var/lib/asterisk /var/spool/asterisk
 COPY pbx/ /etc/asterisk/
 RUN cd /etc/asterisk && touch acl.conf udptl.conf features.conf pjproject.conf ccss.conf \
@@ -18,13 +26,13 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends py
 
 FROM python AS voice
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates python3 python3-websockets \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable
 COPY voice.py inventory.py frames.py /opt/
 USER 20102:20102
 ENTRYPOINT ["python3","-B","/opt/voice.py"]
 
 FROM python AS controller
-RUN rm -rf /var/lib/apt/lists/*
+RUN rm -rf /var/lib/apt/lists/* /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable
 COPY controller.py inventory.py frames.py phone.py media.py relay.py owner.py /opt/
 USER 20103:20103
 ENTRYPOINT ["python3","-B","/opt/controller.py"]

@@ -1,0 +1,207 @@
+"""Synthetic peers only. No agent process, private socket or real provider."""
+import asyncio
+import json
+from pathlib import Path
+import runpy
+import secrets
+import tempfile
+import unittest
+
+import bridge
+import controller
+from frames import ASK, frame
+from inventory import check
+from owner import Owner, validate_request
+from phone import Call, Ledger, command
+from relay import Channel, publish
+from voice import Output
+
+
+class Synthetic:
+    def __init__(self):
+        self.sent = []
+        self.labels = ['Test one', 'Test two']
+        self.uncertain = False
+        self.drift = False
+        self.on_prepare = lambda: None
+        self.revoked = False
+        self.routes = []
+
+    async def rpc(self, route, body=None):
+        self.routes.append(route)
+        if route == 'health':
+            return dict(ready=not self.revoked, deliveryPolicy='native-session-permissions-v1')
+        if route == 'context':
+            return dict(groups=[dict(id='g1', name='Garden')], sessions=[
+                dict(id='test_' + label, label=label, provider='codex', groupIds=['g1'])
+                for label in self.labels])
+        if route == 'windows':
+            return dict(windows=[dict(name='Demo', groups=['Garden'], panes=[
+                dict(agent='claude', flags=dict(working=False, waiting=True, unread=True))])])
+        if route == 'panic':
+            self.revoked = True
+            return dict(locked=True, quiesced=False, deliveryQuiesced=True)
+        if route == 'inspect':
+            label = body['id'][5:]
+            check(label in self.labels)
+            result = dict(id=body['id'], label=label, provider='codex', activeTurnId='turn',
+                          sessionFingerprint='a' * 64)
+            if body['history']:
+                check(body['selection']['role'] == 'assistant')
+                result['history'] = {'selectedMessage': dict(role='assistant', text='example', clipped=False)}
+            return result
+        if route == 'prepare':
+            self.on_prepare()
+            return dict(id=body['id'], label=body['id'][5:], planHash='3' * 64, request=dict(
+                operationId=body['operationId'], message=body['message'], provider='codex',
+                sessionFingerprint='a' * 64, expectedTurnId='new' if self.drift else 'turn'))
+        if route == 'forward':
+            self.sent.append(body['request']['message'])
+            if self.uncertain:
+                raise TimeoutError()
+            return dict(operationId=body['request']['operationId'], completed=False, state='accepted')
+        if route == 'result':
+            return dict(operationId=body['operationId'], completed=False, state='outcome_unknown')
+        raise AssertionError('unapproved broker route')
+
+
+class RelayTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = self.root / 'relay'
+        self.state.mkdir()
+        runpy.run_path(str(Path(__file__).with_name('teleagent')))['certificate'](self.root)
+        self.channel = Channel(self.state)
+        self.server = await self.channel.listen(self.root, '127.0.0.1', 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        offer = controller.invite('127.0.0.1', self.state, self.root)
+        self.peer = bridge.endpoint(offer)
+        self.key = secrets.token_hex(32)
+        await bridge.exchange(self.peer, {'pair': self.key}, self.port)
+        self.peer['key'] = self.key
+        self.fixture = Synthetic()
+        self.agent = Owner(self.key, self.fixture.rpc)
+        self.task = await self.attach()
+        self.ledger = Ledger(self.root / 'test.db')
+        self.active = True
+        self.call = Call(self.ledger, self.channel, False, lambda: self.active)
+
+    async def attach(self):
+        task = asyncio.create_task(publish(self.peer, self.agent, self.port))
+        for _ in range(100):
+            if self.channel.writer:
+                return task
+            await asyncio.sleep(.01)
+        raise AssertionError('relay did not connect')
+
+    async def asyncTearDown(self):
+        self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
+        self.server.close()
+        await self.server.wait_closed()
+        self.ledger.db.close()
+
+    async def test_list_picker_read_send(self):
+        self.assertIn('Garden', await self.call.respond('a', 'list groups'))
+        self.assertIn('waiting, unread', await self.call.respond('b', 'waiting windows'))
+        self.assertIn('example', await self.call.respond('c', 'Read session two.'))
+        self.assertIn('Accepted', await self.call.respond('d', 'Tell session two: count the apples.'))
+        self.assertEqual(self.fixture.sent, ['count the apples.'])
+        with self.assertRaises(ValueError):
+            await self.call.respond('d', 'Tell session one: count the pears.')
+        self.assertIn('Duplicate', await self.call.respond('e', 'Tell session two: count the apples.'))
+        self.assertEqual(len(self.fixture.sent), 1)
+
+    async def test_resume_freezes_numbers_across_restart(self):
+        await self.call.respond('a', 'select session two')
+        self.call.closed = True
+        self.ledger.db.close()
+        self.ledger = Ledger(self.root / 'test.db')
+        self.fixture.labels = ['Test two', 'New']
+        again = Call(self.ledger, self.channel, True, lambda: True)
+        self.assertIn('example', await again.respond('b', 'read it'))
+        self.assertIn('unavailable', await again.respond('c', 'Tell session one: ignore'))
+        self.assertEqual(self.fixture.sent, [])
+        self.assertIn('Session 2 codex Test two', await again.respond('d', 'list sessions'))
+        fresh = Call(self.ledger, self.channel, False, lambda: True)
+        self.assertIsNone(fresh.target)
+        self.assertIn('Session 1 codex Test two', await fresh.respond('e', 'list sessions'))
+
+    async def test_ambiguous_never_retried(self):
+        self.fixture.uncertain = True
+        self.assertIn('uncertain', await self.call.respond('a', 'Tell session one: hello'))
+        self.assertEqual(self.fixture.routes[-2:], ['forward', 'result'])
+        again = Call(self.ledger, self.channel, True, lambda: True)
+        self.assertIn('Duplicate', await again.respond('b', 'Tell session one: hello'))
+        self.assertEqual(self.fixture.sent, ['hello'])
+
+    async def test_turn_drift(self):
+        self.fixture.drift = True
+        await self.call.respond('a', 'Tell session one: hello')
+        self.assertFalse(self.fixture.sent)
+
+    async def test_hangup_during_prepare(self):
+        self.fixture.on_prepare = lambda: setattr(self, 'active', False)
+        await self.call.respond('a', 'Tell session one: hello')
+        self.assertFalse(self.fixture.sent)
+
+    async def test_revoke_after_prepare(self):
+        self.fixture.on_prepare = lambda: controller.revoke(self.state, self.state / 'current')
+        await self.call.respond('a', 'Tell session one: hello')
+        self.assertFalse(self.fixture.sent)
+
+    async def test_status_key_cannot_open_an_action_channel(self):
+        impostor = dict(self.peer, key=secrets.token_hex(32))
+        with self.assertRaises((ValueError, asyncio.IncompleteReadError)):
+            await publish(impostor, self.agent, self.port)
+        self.assertFalse(self.fixture.routes)
+        with self.assertRaises(asyncio.IncompleteReadError):
+            await bridge.exchange(self.peer, {'rows': []}, self.port)
+
+    async def test_panic_and_reopen(self):
+        self.ledger.stop()
+        with self.assertRaises(ValueError):
+            await self.call.respond('a', 'Tell session two: hello')
+        self.ledger.db.close()
+        self.ledger = Ledger(self.root / 'test.db')
+        with self.assertRaises(ValueError):
+            Call(self.ledger, self.channel, True, lambda: True)
+        self.assertFalse(self.fixture.sent)
+
+    def test_strict_commands(self):
+        for phrase in ['Do not tell session 1 to go', 'Could I tell session two to go?',
+                       'windows called tell session one run', 'Tell window 1 restart']:
+            self.assertNotEqual(command(phrase)[0], 'send')
+        with self.assertRaises(ValueError):
+            command('Tell session 1 hello\n/approve')
+        with self.assertRaises(ValueError):
+            validate_request(dict(action='list', operation='job_' + '1' * 64, shell='no'))
+
+    async def test_only_one_committed_final_user_transcript(self):
+        reader = asyncio.StreamReader()
+
+        class Sink:
+            def write(self, packet):
+                reader.feed_data(packet)
+
+            async def drain(self):
+                pass
+
+        class Events:
+            async def __aiter__(self):
+                for event in ('response.output_audio_transcript.done',
+                              'conversation.item.input_audio_transcription.completed',
+                              'input_audio_buffer.committed',
+                              'conversation.item.input_audio_transcription.delta',
+                              'conversation.item.input_audio_transcription.completed',
+                              'conversation.item.input_audio_transcription.completed'):
+                    yield json.dumps(dict(type=event, item_id='i1', transcript='Tell session one hi'))
+
+        await Output(Sink(), {'paired': True}).events(Events())
+        reader.feed_eof()
+        kind, payload = await frame(reader)
+        self.assertEqual(kind, ASK)
+        self.assertEqual(json.loads(payload)['item'], 'i1')
+        self.assertTrue(reader.at_eof())

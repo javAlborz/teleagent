@@ -1,6 +1,7 @@
 """Controller-owned call state, fixed voice commands and durable dispatch fences."""
 import hashlib
 import json
+import json
 import re
 import secrets
 import sqlite3
@@ -52,9 +53,10 @@ class Ledger:
         self.db.execute('PRAGMA synchronous=FULL')
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS phone (
-          id INTEGER PRIMARY KEY CHECK(id=1), thread TEXT, target TEXT, locked INTEGER NOT NULL
+          id INTEGER PRIMARY KEY CHECK(id=1), thread TEXT, target TEXT, locked INTEGER NOT NULL,
+          slots TEXT
         ) STRICT;
-        INSERT OR IGNORE INTO phone VALUES (1,NULL,NULL,0);
+        INSERT OR IGNORE INTO phone VALUES (1,NULL,NULL,0,NULL);
         CREATE TABLE IF NOT EXISTS delivery (
           operation TEXT PRIMARY KEY, thread TEXT NOT NULL, content TEXT NOT NULL,
           state TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(thread, content)
@@ -74,8 +76,18 @@ class Ledger:
         if not resume or thread is None:
             thread, target = secrets.token_hex(32), None
             with self.db:
-                self.db.execute('UPDATE phone SET thread=?,target=NULL', (thread,))
+                self.db.execute('UPDATE phone SET thread=?,target=NULL,slots=NULL', (thread,))
         return thread, target
+
+    def slots(self, thread, rows):
+        with self.db:
+            order = json.dumps([r['target'] for r in rows])
+            self.db.execute('UPDATE phone SET slots=? WHERE slots IS NULL AND thread=? AND locked=0',
+                            (order, thread))
+            stored = self.db.execute('SELECT slots FROM phone WHERE thread=? AND locked=0',
+                                     (thread,)).fetchone()
+            check(stored is not None)
+            return json.loads(stored[0])
 
     def select(self, thread, target):
         with self.db:
@@ -118,10 +130,10 @@ class Call:
     async def lookup(self):
         rows = (await self.channel.request(self.request('list', 'catalog'), self.live))['sessions']
         if self.catalog is None:
-            self.catalog = rows
+            self.catalog = self.ledger.slots(self.thread, rows)
         # Freeze ordinals for this call and mark departed targets unavailable.
         live = {r['target']: r for r in rows}
-        return [live.get(r['target']) for r in self.catalog]
+        return [live.get(ref) for ref in self.catalog]
 
     async def respond(self, item, text):
         check(self.live() and not self.busy and re.fullmatch('[a-zA-Z0-9_-]{1,128}', item))
@@ -142,6 +154,7 @@ class Call:
                          for w in result['windows'] if not filters or filters.intersection(w['states'])]
                 return '\n'.join(names) or 'No matching windows.'
             rows = await self.lookup()
+            check(self.live())
             if action == 'list':
                 lines = []
                 for i, row in enumerate(rows, 1):

@@ -3,7 +3,7 @@ Description=Teleagent outbound session relay
 After=network-online.target
 ConditionPathExists=/etc/teleagent-session-relay/active
 ConditionPathExists=/etc/teleagent-session-relay/peer
-ConditionPathIsSocket=/run/teleagent-owner-session/broker.sock
+ConditionPathExists=/run/teleagent-owner-session/broker.sock
 
 [Service]
 Type=simple
