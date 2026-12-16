@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import secrets
 import ssl
@@ -18,7 +19,8 @@ CURRENT = Path('/inventory/current')
 
 @contextmanager
 def locked(root):
-    with (root / 'lock').open('a') as lock:
+    fd = os.open(root / 'lock', os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 

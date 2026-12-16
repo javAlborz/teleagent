@@ -115,6 +115,7 @@ async def inventory():
     import os
     peer = bridge.endpoint(controller.invite(HOST, root))
     os.chown(root / 'invite', 20103, 20103)
+    check((root / 'lock').stat().st_uid == 20103)
     key = secrets.token_hex(32)
     await bridge.exchange(peer, {'pair': key})
     await bridge.exchange({**peer, 'key': key}, {'rows': [ROW]})

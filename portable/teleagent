@@ -2,6 +2,7 @@
 """Portable pilot operator. Run server commands on a dedicated Docker host."""
 import argparse
 import getpass
+import hashlib
 import ipaddress
 import json
 import os
@@ -66,7 +67,7 @@ def certificate(state):
                     '-out', state / 'server.crt'], check=True, stderr=subprocess.DEVNULL)
 
 
-def initialize(path, address, key):
+def initialize(path, address, key, password=None):
     path.mkdir(mode=0o700)
     for name in ('state', 'inventory'):
         directory = path / name
@@ -74,9 +75,11 @@ def initialize(path, address, key):
         directory.chmod(0o755 if name == 'inventory' else 0o700)
         os.chown(directory, 20103, 20103)
     certificate(path / 'state')
+    (path / 'state/lock').touch(mode=0o600)
     for cert in (path / 'state').iterdir():
         os.chown(cert, 20103, 20103)
-    password = secrets.token_hex(24)
+    password = password or secrets.token_hex(24)
+    check(re.fullmatch('[a-f0-9]{48}', password))
     save(path / 'password', password.encode())
     save(path / 'pjsip.conf', sip(address, password).encode())
     save(path / 'provider', key.encode())
@@ -157,13 +160,41 @@ def backup():
     # Keep one local recovery copy per explicit checkpoint. Never include a
     # reusable pairing capability or an expiring observation.
     destination = Path(tempfile.mkdtemp(prefix='backup-', dir=ROOT))
-    for name in ('host', 'release', 'password', 'provider', 'pjsip.conf'):
+    for name in ('host', 'release', 'password', 'provider'):
         shutil.copyfile(ROOT / name, destination / name)
-    for name in ('server.crt', 'server.key'):
-        shutil.copyfile(ROOT / 'state' / name, destination / name)
     shutil.copytree(ROOT / 'versions', destination / 'versions')
+    save(destination / 'checksums', encode(checksums(destination)))
     print(destination)
     return destination
+
+
+def checksums(directory):
+    results = {}
+    for path in directory.rglob('*'):
+        check(not path.is_symlink() and path.stat().st_uid == 0)
+        if path.is_file() and path != directory / 'checksums':
+            results[str(path.relative_to(directory))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return results
+
+
+def restore(directory):
+    # A backup is sensitive, trusted root-owned configuration, including
+    # Compose files. The checksum inventory detects accidental damage only.
+    check(not ROOT.exists() and directory.is_dir() and not directory.is_symlink())
+    check(directory.stat().st_uid == 0 and not directory.stat().st_mode & 0o077)
+    check(checksums(directory) == json.loads((directory / 'checksums').read_bytes()))
+    config = json.loads((directory / 'host').read_bytes())
+    key = (directory / 'provider').read_text()
+    address = tailnet() if key else '127.0.0.1'
+    check(config == {'schema': 1, 'ADDRESS': address, 'MODE': 'realtime' if key else 'echo'})
+    with tempfile.TemporaryDirectory(dir=ROOT.parent) as temp:
+        path = Path(temp) / 'new'
+        initialize(path, address, key, (directory / 'password').read_text())
+        shutil.copytree(directory / 'versions', path / 'versions')
+        shutil.copyfile(directory / 'release', path / 'release')
+        path.rename(ROOT)
+    compose(release_state()['current'], 'up', '--detach', '--wait', '--wait-timeout', '70')
+    print('Restored. Pair the bridge again.')
 
 
 def install(args):
@@ -185,16 +216,18 @@ def server(args):
     check(os.geteuid() == 0)
     if args.command == 'install':
         return install(args)
+    if args.command == 'restore':
+        return restore(args.directory)
     config = settings()
     state = ROOT / 'state'
     if args.command == 'bridge':
         if args.action == 'invite':
             check(sys.stdout.isatty())
-            token = controller.invite(config['ADDRESS'], state)
-            # Do not follow links inside a directory writable by the controller.
-            with os.fdopen(os.open(state / 'invite', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as fd:
-                os.fchown(fd.fileno(), 20103, 20103)
-            print(token)
+            os.chdir(state)
+            os.setgroups([])
+            os.setgid(20103)
+            os.setuid(20103)
+            print(controller.invite(config['ADDRESS'], Path('.')))
         else:
             controller.revoke(state, ROOT / 'inventory/current')
         return
@@ -230,6 +263,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('install').add_argument('--lab', action='store_true',
                                                help='loopback echo with no provider key')
+    commands.add_parser('restore').add_argument('directory', type=Path)
     for name in ('doctor', 'retry', 'upgrade', 'rollback', 'backup'):
         commands.add_parser(name)
     commands.add_parser('device').add_argument('action', choices=['add'])

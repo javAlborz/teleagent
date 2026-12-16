@@ -23,4 +23,4 @@ portable/teleagent doctor
 python3 -B portable/smoke.py
 portable/teleagent upgrade
 portable/teleagent rollback
-python3 -B portable/smoke.py
+python3 -B portable/recovery_test.py

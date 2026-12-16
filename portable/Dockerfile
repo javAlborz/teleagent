@@ -7,6 +7,9 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends as
     && rm -rf /var/lib/apt/lists/* /etc/asterisk/* \
     && chmod 755 /etc/asterisk /var/lib/asterisk /var/spool/asterisk
 COPY pbx/ /etc/asterisk/
+RUN cd /etc/asterisk && touch acl.conf udptl.conf features.conf pjproject.conf ccss.conf \
+    && printf '[general]\nenable=no\n' > cdr.conf && cp cdr.conf cel.conf \
+    && printf '[general]\ncountry=us\n[us]\ndescription=United States\n' > indications.conf
 USER 20101:20101
 ENTRYPOINT ["/usr/sbin/asterisk","-f","-g","-C","/etc/asterisk/asterisk.conf"]
 
