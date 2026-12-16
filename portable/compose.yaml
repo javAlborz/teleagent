@@ -29,7 +29,7 @@ services:
     volumes:
       - "${DATA:?}/pjsip.conf:/etc/asterisk/pjsip.conf:ro"
     healthcheck:
-      test: ["CMD-SHELL", "asterisk -rx 'pjsip show endpoint 1001' | grep -q '1001/1001' && asterisk -rx 'core show application AudioSocket' | grep -q 'AudioSocket('"]
+      test: ["CMD-SHELL", "asterisk -rx 'pjsip show endpoint 1001' | grep -q 'phone/1001' && asterisk -rx 'core show application AudioSocket' | grep -q 'AudioSocket('"]
       interval: 5s
       timeout: 3s
       retries: 8

@@ -67,6 +67,9 @@ def install(args):
     workspace = [Path(p).resolve(strict=True) for p in args.workspace]
     home = Path.home().resolve()
     check(all(p.is_dir() and p.is_relative_to(home) and p != home for p in workspace))
+    if args.home_session:
+        workspace.append(home)
+    check(workspace)
     private = ['.ssh', '.gnupg', '.config', '.codex', '.claude', '.local', '.kube', '.secrets']
     excluded = [str((home / path).resolve()) for path in private + args.exclude]
     save(BASE / 'config', encode(dict(workspaces=[str(p) for p in workspace],

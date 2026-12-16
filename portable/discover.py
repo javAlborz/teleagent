@@ -24,7 +24,9 @@ def eligible(cwd, roots, excluded):
         return False
     try:
         path = Path(cwd).resolve(strict=True)
-        return (path.is_dir() and any(path.is_relative_to(root) for root in roots)
+        allowed = any((path == HOME if root == HOME else path.is_relative_to(root))
+                      for root in roots)
+        return (path.is_dir() and allowed
                 and not any(path.is_relative_to(root) for root in excluded))
     except (OSError, RuntimeError, ValueError):
         return False

@@ -36,6 +36,6 @@ jobs:
             exit 1
           }
           sudo portable/teleagent doctor
-          sudo python3 -B portable/smoke.py
+          sudo python3 -B portable/smoke.py || { sudo docker logs teleagent-portable-lab-pbx-1 2>&1 | tail -35; exit 1; }
           sudo portable/teleagent upgrade
           sudo portable/teleagent rollback

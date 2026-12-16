@@ -82,6 +82,9 @@ class Pairing(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(discover.eligible(str(allowed), [allowed], []))
         self.assertFalse(discover.eligible(str(linked), [allowed], []))
         self.assertFalse(discover.eligible(str(linked), [self.root], [ignored]))
+        with patch.object(discover, 'HOME', self.root):
+            self.assertTrue(discover.eligible(str(self.root), [self.root], []))
+            self.assertFalse(discover.eligible(str(allowed), [self.root], []))
 
     def test_strict_data(self):
         for rows in ([ROW, ROW], [{**ROW, 'state': 'do work'}], [dict(ROW, unread=1)],
