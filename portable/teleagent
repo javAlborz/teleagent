@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -B
 """Portable pilot operator. Run server commands on a dedicated Docker host."""
 import argparse
+import asyncio
 import getpass
 import hashlib
 import ipaddress
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 import bridge
 import controller
@@ -90,6 +92,23 @@ def phone_credentials(root, address):
             (folder / name).replace(root / 'private' / name)
 
 
+def routes(root):
+    doors = {leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}
+    lines = '[handset]\n'
+    for extension, secret in doors.items():
+        lines += (f'exten => {extension},1,Answer()\n'
+                  ' same => n,Set(TIMEOUT(absolute)=600)\n'
+                  f' same => n,AudioSocket({secret},controller:9091)\n'
+                  ' same => n,Hangup()\n')
+    save(root / 'private/lines.conf', lines.encode())
+    os.chown(root / 'private/lines.conf', 20101, 20101)
+    save(root / 'state/doors', encode(doors))
+    os.chown(root / 'state/doors', 20103, 20103)
+    path = root / 'state/relay'
+    path.mkdir(exist_ok=True, mode=0o700)
+    os.chown(path, 20103, 20103)
+
+
 def initialize(path, address, key, password=None):
     path.mkdir(mode=0o700)
     for name in ('state', 'inventory'):
@@ -99,6 +118,7 @@ def initialize(path, address, key, password=None):
         os.chown(directory, 20103, 20103)
     certificate(path / 'state')
     phone_credentials(path, address)
+    routes(path)
     (path / 'state/lock').touch(mode=0o600)
     for cert in (path / 'state').iterdir():
         os.chown(cert, 20103, 20103)
@@ -242,8 +262,22 @@ def server(args):
         return install(args)
     if args.command == 'restore':
         return restore(args.directory)
+    if args.command == 'relay' and args.action == 'pair':
+        return pair_relay()
     config = settings()
     state = ROOT / 'state'
+    if args.command == 'relay':
+        check(config['MODE'] == 'realtime')
+        os.chdir(state)
+        os.setgroups([])
+        os.setgid(20103)
+        os.setuid(20103)
+        if args.action == 'invite':
+            check(sys.stdout.isatty())
+            print(controller.invite(config['ADDRESS'], Path('relay'), Path('.')))
+        else:
+            controller.revoke(Path('relay'), Path('relay/current'))
+        return
     if args.command == 'bridge':
         if args.action == 'invite':
             check(sys.stdout.isatty())
@@ -281,6 +315,21 @@ def server(args):
         activate(stage() if args.command == 'upgrade' else live['previous'], current)
 
 
+def pair_relay():
+    from relay import PORT
+    directory = Path('/etc/teleagent-session-relay')
+    check(sys.stdin.isatty() and not (directory / 'active').exists())
+    directory.mkdir(mode=0o700, exist_ok=True)
+    check(not directory.is_symlink() and directory.stat().st_uid == 0
+          and not directory.stat().st_mode & 0o077)
+    check(not (directory / 'peer').exists())
+    peer = bridge.endpoint(getpass.getpass('One-time session relay invitation: '))
+    check(ipaddress.ip_address(peer['address']) in bridge.PRIVATE)
+    key = secrets.token_hex(32)
+    asyncio.run(bridge.exchange(peer, {'pair': key}, PORT))
+    save(directory / 'peer', encode({**peer, 'key': key}))
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -291,6 +340,7 @@ def main():
     for name in ('doctor', 'retry', 'upgrade', 'rollback', 'backup'):
         commands.add_parser(name)
     commands.add_parser('device').add_argument('action', choices=['add'])
+    commands.add_parser('relay').add_argument('action', choices=['invite', 'pair', 'revoke'])
     actions = commands.add_parser('bridge').add_subparsers(dest='action', required=True)
     for name in ('invite', 'pair', 'run', 'revoke'):
         actions.add_parser(name)

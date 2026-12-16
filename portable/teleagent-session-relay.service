@@ -1,0 +1,36 @@
+[Unit]
+Description=Teleagent outbound session relay
+After=network-online.target
+ConditionPathExists=/etc/teleagent-session-relay/active
+ConditionPathExists=/etc/teleagent-session-relay/peer
+ConditionPathIsSocket=/run/teleagent-owner-session/broker.sock
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=teleagent-control
+LoadCredential=peer:/etc/teleagent-session-relay/peer
+ExecStart=/usr/bin/python3 -B /opt/teleagent-session-relay/relay.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+IPAddressDeny=any
+IPAddressAllow=100.64.0.0/10
+InaccessiblePaths=-/run/teleagent-controller -/run/teleagent-worker-session -/run/teleagent-root-broker
+UMask=0077
+TasksMax=12
+MemoryMax=128M
+MemorySwapMax=0
+LimitCORE=0
