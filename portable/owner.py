@@ -30,11 +30,15 @@ async def broker(route, body=None):
     check(SOCKET.resolve(strict=True) == SOCKET and directory.st_uid == 0
           and not directory.st_mode & 0o022 and socket.st_uid == 0
           and stat.S_ISSOCK(socket.st_mode) and not socket.st_mode & 0o007)
+    return await _exchange(SOCKET, route, body)
+
+
+async def _exchange(path, route, body):
     method = 'GET' if body is None else 'POST'
     data = b'' if body is None else encode(body)
     check(len(data) <= 32768)
     async with asyncio.timeout(12):
-        reader, writer = await asyncio.open_unix_connection(SOCKET, limit=65536)
+        reader, writer = await asyncio.open_unix_connection(path, limit=65536)
         try:
             head = (f'{method} /v1/{route} HTTP/1.1\r\nHost: localhost\r\n'
                     f'Connection: close\r\nContent-Type: application/json\r\n'

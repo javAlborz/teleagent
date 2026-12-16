@@ -9,6 +9,10 @@ permissions:
 
 jobs:
   portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [a, b]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -23,7 +27,38 @@ jobs:
         run: PILOT_CHECK=1 bash portable/build-lab.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: unsigned-lab-inputs
+          name: unsigned-lab-inputs-${{ matrix.replica }}
           path: ${{ runner.temp }}/lab.tar
           retention-days: 2
           if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: pilot-files-${{ matrix.replica }}
+          path: ${{ runner.temp }}/*-files.json
+          retention-days: 2
+          if-no-files-found: error
+  compare:
+    needs: portable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          path: replicas
+      - name: Require identical file contents and full offline archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd replicas
+          sha256sum unsigned-lab-inputs-*/lab.tar
+          python3 -I - <<'PY'
+          import json, pathlib
+          for role in ('pbx','voice','controller'):
+              a,b = [json.loads(pathlib.Path(f'pilot-files-{replica}/{role}-files.json').read_bytes()) for replica in 'ab']
+              changed = sorted(k for k in set(a)|set(b) if a.get(k) != b.get(k))
+              print(role, len(a), 'files. Changed paths', changed[:40])
+              if changed:
+                  raise SystemExit('file mismatch')
+          PY
+          cmp unsigned-lab-inputs-{a,b}/lab.tar
+          echo 'Unsigned lab replicas match. No signing authority.'
