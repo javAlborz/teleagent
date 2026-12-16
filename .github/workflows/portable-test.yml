@@ -17,8 +17,11 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - name: Test synthetic pairing, status and media
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-websockets
+          /usr/bin/python3 -B -m unittest discover -s portable
       - run: bash portable/build-lab.sh
-        id: build
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: unsigned-lab-inputs
@@ -33,3 +36,6 @@ jobs:
             exit 1
           }
           sudo portable/teleagent doctor
+          sudo python3 -B portable/smoke.py
+          sudo portable/teleagent upgrade
+          sudo portable/teleagent rollback
