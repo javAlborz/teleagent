@@ -11,6 +11,24 @@ const {buildConductorInstructions} = require('../lib/realtime-conversation');
 const route = (id, fields) => ({type: 'function_call', name: 'route_turn', call_id: id,
   arguments: JSON.stringify({proposed_message: null, ...fields})});
 
+test('a descriptive request can suggest a numbered label without a second history read or delivery', async t => {
+  const attempts = [], spoken = [];
+  const client = new OpenAIRealtimeClient({apiKey:'offline',ownerCallId:'test-call',
+    instructions:'Synthetic session lookup.', capabilities:capabilitiesFromHealth(nativeOwnerHealth(), executorHealth()),
+    ownerSessionLabels:['Radio4','Other'], toolHandler:async (name,args) => {
+      attempts.push([name,args.session_label]);
+      return {success:false,code:'OWNER_SESSION_NOT_ENROLLED'};
+    }});
+  t.after(() => client.close());
+  client.requestResponse = (_r,options) => { spoken.push(options.verifiedSpeech?.text); return true; };
+  client.prepareCallerTurn('What is the latest reply from our radio agent or operator session?');
+  await client._handleResponseDone({output:[route('ambiguous', {action:'execute_owner_plan',
+    actions:[{action:'inspect_owner_session',session_label:'operator session',history:true}]})]});
+  assert.deepEqual(attempts,[['inspect_owner_session','operator session']]);
+  assert.match(spoken.at(-1),/Did you mean Radio4/);
+  assert.notEqual(client.focusedOwnerSession,'Radio4');
+});
+
 test('missing named target preserves dictation, correction sends once, and old intent cannot replay', async t => {
   const db = new VoiceStateStore(); t.after(() => db.close());
   const thread = db.createThread({callerId: 'offline'});

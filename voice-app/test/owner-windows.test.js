@@ -5,6 +5,18 @@ const {windowQuery,windowSpeech,pickerTurn} = require('../lib/owner-windows');
 const {isToolAvailable} = require('../lib/controller-capabilities');
 const now = 1700000000000;
 const observedAt = new Date(now).toISOString();
+test('attention puts input requests first across pages without counting overlaps twice', () => {
+  const windows = Array.from({length:7},(_,i) => ({name:'Item'+i, groups:['Home'], split:false,
+    panes:[{agent:'codex', flags:{waiting:i===6,working:false,unread:true}}]}));
+  const result = windowQuery({observedAt,windows},{window_filter:'attention'},now);
+  const first = windowSpeech(result);
+  assert.match(first.text,/Waiting for input.*Item6.*Unread output.*Item0/);
+  assert.equal(first.text.match(/Item6/g).length,1);
+  assert.match(windowSpeech(result,first.cursor,'next').text,/Unread output.*Item4.*Item5/);
+  assert.equal(windows[0].name,'Item0');
+  assert.match(pickerTurn('Are there only two states?',null,true).response_text,/three markers.*Clear means no markers/i);
+  assert.equal(pickerTurn('Tell A what the window markers mean.',null,true),null);
+});
 const pane = {agent:'codex', flags:{waiting:false,working:true,unread:true}, sessionId:'hidden'};
 const one = {name:'Lab A',groups:['Infra','Code'],split:false,panes:[pane], history:'private'};
 const two = {name:'Lab B',groups:['Infra'],split:true,panes:[

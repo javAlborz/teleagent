@@ -7,6 +7,35 @@ permissions, including edits and deployment when those permissions allow it.
 Managed jobs remain read-only; Teleagent does not answer native approval prompts
 or grant additional permissions.
 
+## Call clarity and diagnostics
+
+A confirmed instruction still requires an exact enrolled target. When a
+lookup fails, the assistant can suggest up to three similar enrolled labels.
+A suggestion never selects a recipient, reads another session or retries a
+failed send. Ask for the intended name before sending. The attention list
+puts windows waiting for input first. Each remaining window has unread output.
+The three independent flags are waiting, working and unread. Clear means
+none are set. Unknown means the observation was incomplete.
+
+Short, non-urgent turns have a 700 ms pause for continuations. Likely
+incomplete turns wait 2.4 seconds. A new substantive final transcript can
+complete the request. Otherwise the app drops the held turn and asks for a
+repeat at most once in 15 seconds. Exact labels, short confirmations and
+explicitly requested message dictation use ordinary timing. Interruptions
+and hangup remain available while the app waits.
+
+For a call review, compare the voice database's `call_quality` summary
+with `teleagent_rtp_sample` entries in the private PBX attester journal
+over the same UTC interval. Application frame arrival gaps over 250 ms can
+include scheduling delays. Transcription timing runs from detected speech
+end to the matching final event. Missing measurements remain unknown.
+The PBX samples the connected handset and trunk after three seconds and
+then 15 seconds after each completed sample. It uses the fixed
+[Asterisk channel statistics read](https://docs.asterisk.org/Latest_API/API_Documentation/Asterisk_REST_Interface/Channels_REST_API/#rtpstatistics)
+and retains only packet counts, loss, jitter and round-trip values in
+Asterisk's native units. Compare consecutive counters on the same leg.
+Neither data set adds recordings, caller text or provider responses.
+
 ## Owner-session reply playback
 
 Stored replies and application-owned status text use `gpt-4o-mini-tts` with the
@@ -16,7 +45,9 @@ are generated serially, bounded in memory, and paced into the existing audio
 fork. No generated audio files are retained. Realtime still handles listening,
 conversational answers and the farewell.
 
-Reply playback defaults to a short, explicitly labeled excerpt. Say “read the
+Reply playback defaults to a short, explicitly labeled excerpt. Shortened
+previews stop at a complete sentence within the budget. If even the first
+sentence is too long, the app offers the full read. Say “read the
 full reply” or “read more” to request the longer saved text from that same
 session; this reads without sending another instruction. Native history remains
 bounded, and any clipped result is identified. Formatting and linked URLs are

@@ -4,13 +4,26 @@ const crypto = require('node:crypto');
 const { APP, identifier } = require('./pbx-ari-client');
 const { sessionError } = require('./owner-session-endpoint');
 
+// Keep Asterisk's native units. Missing values are unknown, never zero.
+// The journal gets numeric counters only, with no SSRC or channel identity.
+function rtpSample(raw) {
+  const sample = {};
+  for (const key of ['rxcount','txcount','rxploss','txploss','rxjitter','txjitter','rtt']) {
+    const value = raw?.[key];
+    if (Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER &&
+        (!/count|ploss/.test(key) || Number.isSafeInteger(value))) sample[key] = value;
+  }
+  return Object.keys(sample).length ? sample : null;
+}
+
 // Only the two fixed conductor routes. There is no arbitrary dialing, endpoint,
 // channel variable, transfer or command API. Dial 9 remains independent.
 class PbxAriCallRouter {
-  constructor({ ari, calls, approvalAdapter, assertPbxBoundary }) {
+  constructor({ ari, calls, approvalAdapter, assertPbxBoundary, reportQuality }) {
     this.ari = ari; this.calls = calls; this.approvalAdapter = approvalAdapter;
     this.assertPbxBoundary = assertPbxBoundary; this.current = null; this.locked = false;
     this.pending = new Set();
+    this.reportQuality = reportQuality;
     this.onEvent = (event, epoch) => {
       const work = this.event(event, epoch).catch(async () => {
         this.locked = true; await this.stop().catch(() => {});
@@ -21,7 +34,10 @@ class PbxAriCallRouter {
       this.locked = true;
       // No automatic reconnect, adoption, originate retry, or call resumption.
       // The host recovery path must prove these channels are gone before unlock.
-      if (this.current) clearTimeout(this.current.timer);
+      if (this.current) {
+        clearTimeout(this.current.timer);
+        clearTimeout(this.current.sampleTimer);
+      }
     };
     ari.on('event', this.onEvent); ari.on('disconnect', this.onDisconnect);
   }
@@ -63,7 +79,9 @@ class PbxAriCallRouter {
       await this.ari.restoreHandset(call.bridgeId, call.ownerId); this.assertCurrent(call);
       call.handle = await this.calls.bind({ handsetId: call.ownerId, trunkId: call.trunkId,
         bridgeId: call.bridgeId, route: call.route });
-      this.assertCurrent(call); call.phase = 'connected'; return;
+      this.assertCurrent(call); call.phase = 'connected';
+      if (this.reportQuality) this.scheduleSample(call, 3000);
+      return;
     }
     const call = this.current;
     if (!call) return;
@@ -80,6 +98,23 @@ class PbxAriCallRouter {
       else await this.ari.forwardStar(call.trunkId);
     }
   }
+  scheduleSample(call, delay) {
+    call.sampleTimer = setTimeout(async () => {
+      try {
+        this.assertCurrent(call);
+        if (call.phase !== 'connected') return;
+        const [handset, trunk] = await Promise.all([call.ownerId, call.trunkId].map(async id => {
+          try { return rtpSample(await this.ari.rtpStatistics(id)); } catch { return null; }
+        }));
+        this.assertCurrent(call);
+        this.reportQuality({handset, trunk});
+      } catch { /* Optional observations cannot interrupt a call or unlock the router. */ }
+      if (call === this.current && call.phase === 'connected' && !this.locked) {
+        this.scheduleSample(call, 15000);
+      }
+    }, delay);
+    call.sampleTimer.unref?.();
+  }
   assertCurrent(call) {
     this.ari.assertEpoch(call.epoch);
     if (this.locked || this.current !== call || call.phase === 'stopping') {
@@ -91,6 +126,7 @@ class PbxAriCallRouter {
     if (!call) return { quiesced: true };
     if (call.stopping) return call.stopping;
     call.phase = 'stopping'; clearTimeout(call.timer);
+    clearTimeout(call.sampleTimer);
     if (call.handle) this.calls.calls.delete(call.handle);
     call.stopping = (async () => {
       // Both exact legs are attempted even if one has already disappeared.

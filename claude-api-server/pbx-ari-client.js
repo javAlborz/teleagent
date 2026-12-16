@@ -120,6 +120,9 @@ class PbxAriClient extends EventEmitter {
       appArgs: `trunk,${ownerId}`, endpoint: route === '7'
         ? 'PJSIP/assistant-openai-realtime' : 'PJSIP/assistant-openai-realtime-resume', timeout: '30', originator: ownerId });
   }
+  rtpStatistics(channelId) {
+    return this._request('GET', `/channels/${identifier(channelId)}/rtp_statistics`);
+  }
   forwardStar(trunkId) {
     return this._request('POST', `/channels/${identifier(trunkId)}/dtmf`, { dtmf: '*', between: '0', duration: '100' });
   }

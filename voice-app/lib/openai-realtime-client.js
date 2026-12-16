@@ -2,7 +2,7 @@
 
 const { labelKey, validLabel, verbatimMessageSpan, checkOwnerInstruction, ownerDialogueContext, OWNER_DIALOGUE_INSTRUCTIONS } = require('./owner-call-intent');
 const { OwnerReplyWatch } = require('./owner-reply-watch');
-const {spokenReply, missingSessionSpeech} = require('./owner-readback');
+const {spokenReply, missingSessionSpeech, sessionSuggestion} = require('./owner-readback');
 const {inventorySpeech} = require('./owner-inventory');
 const {FILTERS, windowSpeech, pickerTurn, windowPageRequest} = require('./owner-windows');
 const {OwnerTaskMemory, validatePlan, runPlan, renderPlan, resultSnapshot, makeOperationId, attempted, MAX_ACTIONS, ACTIONS} = require('./owner-task-plan');
@@ -1174,6 +1174,10 @@ class OpenAIRealtimeClient extends EventEmitter {
       } else if (!sessions.length && result.windowMatch === 'unknown') {
         text += ' I could not verify a matching tmux window.';
       }
+      if (!sessions.length) {
+        const hint = sessionSuggestion(query, {labels:this.ownerSessionLabels});
+        if (hint) text += ' ' + hint;
+      }
     } else {
       const continuing = /\b(?:next|remaining|rest|more)\b/i.test(this.latestUserTranscript || '');
       const offset = continuing ? this.ownerInventoryOffset || 0 : 0;
@@ -1244,11 +1248,9 @@ class OpenAIRealtimeClient extends EventEmitter {
     if (['inProgress', 'active', 'running', 'busy'].includes(result.history.latestTurn?.status)) {
       // An active turn can contain an older saved answer. Verify the complete
       // short rendering before releasing audio, including its snapshot label.
-      const text = String(message.text || '').trim();
-      const excerpt = text.slice(0, 1200).split(/\s+/).slice(0, 75).join(' ');
-      const clipped = message.clipped || excerpt !== text.replace(/\s+/g, ' ');
+      const excerpt = spokenReply(message.text, {words:75, clipped:message.clipped});
       const label = validLabel(result.label) ? result.label : 'The session';
-      return this._requestOwnerStatusSpeech(`${label} is still working. Its latest saved reply says: ${excerpt}${clipped ? ' That is a partial excerpt.' : ''}`);
+      return this._requestOwnerStatusSpeech(`${label} is still working. Its latest saved reply says: ${excerpt}`);
     }
     const readback = { label: result.label, latestTurn: result.history.latestTurn };
     return this.requestResponse({
@@ -1426,6 +1428,12 @@ class OpenAIRealtimeClient extends EventEmitter {
         !this.awaitingUserTranscript && !this.callEnding && !this.closedByClient) {
       this.queueUserResponse({purpose: 'queued_user_turn'});
     }
+  }
+
+  askCallerToRepeat() {
+    if (this.userSpeaking || this.awaitingUserTranscript || this.pendingUserResponse ||
+        this.callEnding || this.closedByClient || this.responseActive || !this.connected) return false;
+    return this._requestOwnerStatusSpeech('I only caught part of that. Could you repeat the whole request?');
   }
 
   discardPendingUserResponse() {
@@ -1870,7 +1878,8 @@ class OpenAIRealtimeClient extends EventEmitter {
         'OWNER_SESSION_TARGET_AMBIGUOUS'].includes(outputs[0]?.code)) {
         const label = handledCalls[0].sessionLabel;
         this._requestOwnerStatusSpeech(outputs[0].code === 'OWNER_SESSION_NOT_ENROLLED' && label
-          ? missingSessionSpeech(label, handledCalls[0].action === 'request_owner_instruction')
+          ? missingSessionSpeech(label, handledCalls[0].action === 'request_owner_instruction',
+            {labels:this.ownerSessionLabels, transcript:this.latestUserTranscript})
           : label ? `${label} does not identify one enrolled session. Please clarify its name.`
             : 'Which enrolled session do you mean? Please say its exact name.');
         return;
@@ -2110,7 +2119,8 @@ class OpenAIRealtimeClient extends EventEmitter {
             arguments: JSON.stringify(args)}, {sendOutput: false, ownerPlanAction: action});
           return result?.output || {success: false, code: 'OWNER_PLAN_INTERRUPTED'};
         }});
-      return {output: {success: true, code: 'OWNER_PLAN_RESULT', text: renderPlan(tasks),
+      return {output: {success: true, code: 'OWNER_PLAN_RESULT', text: renderPlan(tasks,
+        {labels:this.ownerSessionLabels, transcript:tasks.length === 1 ? transcript : ''}),
         plan_id: tasks[0].plan_id, action_count: tasks.length,
         pending_count: tasks.filter(t => t.state === 'pending').length}, routed: true, action: 'execute_owner_plan'};
     } catch (error) {

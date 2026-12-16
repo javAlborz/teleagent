@@ -311,7 +311,7 @@ async function runPlan(tasks, {memory, execute, current, delay = ms => new Promi
   return tasks;
 }
 
-function renderPlan(tasks) {
+function renderPlan(tasks, context) {
   const perReplyWords = Math.max(2, Math.floor(60 / Math.max(tasks.length, 1)));
   const lines = tasks.map(task => {
     const label = task.session_label;
@@ -332,7 +332,7 @@ function renderPlan(tasks) {
     if (task.state === 'not_sent') return `${label}: that instruction was not sent, so there is no result for it.`;
     if (task.action === 'request_owner_instruction' || task.action === 'get_owner_instruction') {
       const state = result.delivery_state || task.state;
-      if (result.code === 'OWNER_SESSION_NOT_ENROLLED') return missingSessionSpeech(label, true);
+      if (result.code === 'OWNER_SESSION_NOT_ENROLLED') return missingSessionSpeech(label, true, context);
       if (result.code === 'OWNER_SESSION_TARGET_AMBIGUOUS') return `${label}: name is ambiguous; instruction not sent.`;
       if (!['accepted', 'dispatching', 'submitted_unconfirmed', 'outcome_unknown'].includes(state) &&
           ['OWNER_SESSION_PROCESS_CHANGED', 'OWNER_SESSION_ENDPOINT_CHANGED', 'OWNER_SESSION_NOT_LOADED',
@@ -347,7 +347,7 @@ function renderPlan(tasks) {
         outcome_unknown: 'delivery is uncertain; I will not resend it.', refused: 'instruction was not sent.',
         canceled: 'delivery canceled.', not_found: 'no delivery record found.'}[state] || 'delivery could not be confirmed.');
     }
-    if (result.code === 'OWNER_SESSION_NOT_ENROLLED') return missingSessionSpeech(label);
+    if (result.code === 'OWNER_SESSION_NOT_ENROLLED') return missingSessionSpeech(label, false, context);
     if (!result.success) return `${label}: I could not retrieve that result.`;
     if (task.history === false) return `${label}: ` +
       (['active', 'busy', 'running', 'inProgress'].includes(result.activity) ? 'working.' : result.activity === 'idle' ? 'idle.' : 'activity unknown.');

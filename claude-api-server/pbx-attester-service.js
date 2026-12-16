@@ -54,7 +54,8 @@ async function startPbxAttester() {
     const renderer = new PbxPromptRenderer({ directory: AUDIO,
       synthesize: createPbxLocalSpeechSynthesizer({ assertBoundary }) });
     adapter = new PbxAriApprovalAdapter({ ari, calls, renderer, assertPbxBoundary: assertBoundary });
-    router = new PbxAriCallRouter({ ari, calls, approvalAdapter: adapter, assertPbxBoundary: assertBoundary });
+    router = new PbxAriCallRouter({ ari, calls, approvalAdapter: adapter, assertPbxBoundary: assertBoundary,
+      reportQuality: sample => console.info(JSON.stringify({event: 'teleagent_rtp_sample', ...sample})) });
     const armVerifier = createPbxArmVerifier({ publicKeys: authority.controllerArmPublicKeys });
     const attester = createPbxApprovalAttester({ armVerifier,
       evidenceIssuer: createPbxEvidenceIssuer(authority), adapter, store: createSqlitePbxApprovalAttesterStore(db) });
