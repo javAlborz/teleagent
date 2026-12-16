@@ -1,4 +1,4 @@
-"""One outbound TLS connection per snapshot. No server-to-host requests."""
+"""One-way status listener and separate authenticated session relay."""
 import asyncio
 from contextlib import contextmanager
 import fcntl
@@ -25,9 +25,9 @@ def locked(root):
         yield
 
 
-def invite(address, root=STATE):
+def invite(address, root=STATE, identity=None):
     token = secrets.token_hex(32)
-    cert = ssl.PEM_cert_to_DER_cert((root / 'server.crt').read_text())
+    cert = ssl.PEM_cert_to_DER_cert(((identity or root) / 'server.crt').read_text())
     with locked(root):
         check(not (root / 'bound').exists())
         save(root / 'invite', encode({'expires': time.time() + 300, 'key': token}))
@@ -98,9 +98,14 @@ class Server:
 
 
 async def main():
+    from media import Gate
+    os.umask(0o077)
     CURRENT.unlink(missing_ok=True)
-    async with await Server().start('0.0.0.0', 9443) as server:
-        await server.serve_forever()
+    gate = Gate(STATE, os.environ['MODE'])
+    async with await Server().start('0.0.0.0', 9443) as server, \
+            await asyncio.start_server(gate.client, '0.0.0.0', 9091, backlog=4) as media, \
+            await gate.channel.listen(STATE) as relay:
+        await asyncio.gather(server.serve_forever(), media.serve_forever(), relay.serve_forever())
 
 
 if __name__ == '__main__':

@@ -15,13 +15,13 @@ from inventory import check
 
 
 def profile(address, password):
-    proxy = f'sip:{address};transport=udp'
+    proxy = f'sip:{address}:5061;transport=tls'
     sections = {
         'proxy_0': {'reg_proxy': proxy, 'reg_identity': f'sip:1001@{address}',
                     'reg_route': proxy, 'reg_sendregister': '1', 'reg_expires': '120'},
         'auth_info_0': {'username': '1001', 'userid': '1001', 'domain': address,
                         'passwd': password},
-        'sip': {'default_proxy': '0'},
+        'sip': {'default_proxy': '0', 'media_encryption': 'srtp', 'media_encryption_mandatory': '1'},
     }
     doc = ET.Element('config', xmlns='http://www.linphone.org/xsds/lpconfig.xsd')
     for section, mapping in sections.items():
@@ -68,20 +68,25 @@ class Https(http.server.HTTPServer):
         pass
 
 
-def add(address, password):
-    check(sys.stdout.isatty() and address != '127.0.0.1')
+def tls_identity(address, cert, key):
     status = json.loads(subprocess.check_output(['tailscale', 'status', '--json']))['Self']
     name = status['DNSName'].rstrip('.')
     check(address in status['TailscaleIPs'] and re.fullmatch('[a-z0-9.-]+[.]ts[.]net', name))
+    subprocess.run(['tailscale', 'cert', '--cert-file', cert, '--key-file', key, name],
+                   check=True, stdout=subprocess.DEVNULL)
+    return name
+
+
+def add(address, password):
+    check(sys.stdout.isatty() and address != '127.0.0.1')
     with tempfile.TemporaryDirectory() as temp:
         cert, key = Path(temp) / 'cert.pem', Path(temp) / 'key.pem'
-        subprocess.run(['tailscale', 'cert', '--cert-file', cert, '--key-file', key, name],
-                       check=True, stdout=subprocess.DEVNULL)
+        name = tls_identity(address, cert, key)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(cert, key)
     token = '/' + secrets.token_urlsafe(32) + '.xml'
     deadline = time.monotonic() + 180
-    with Https((address, 9444), handler(token, profile(address, password), deadline)) as server:
+    with Https((address, 9444), handler(token, profile(name, password), deadline)) as server:
         server.context = tls
         server.timeout = 1
         print('Scan in a fresh Linphone profile within three minutes.')

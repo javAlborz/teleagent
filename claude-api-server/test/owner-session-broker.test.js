@@ -59,6 +59,26 @@ async function fixture(t) {
   return { root, state, broker, catalog, data, store };
 }
 
+test('portable relay binds a synthetic enrolled Codex session through the local broker', async (t) => {
+  const { root, state, broker } = await fixture(t);
+  broker.nativePermissions = true;
+  broker.authority = { epoch: 'fixture' };
+  broker.assertBoundary = () => {};
+  broker.topology = async () => ({ available: true, groups: [], memberships: {} });
+  const api = createOwnerSessionServer(broker);
+  const socket = path.join(root, 'test.sock');
+  await new Promise(resolve => api.server.listen(socket, resolve));
+  try {
+    const script = path.resolve(__dirname, '../../portable/broker_test.py');
+    const run = require('node:util').promisify(require('node:child_process').execFile);
+    await run('python3', ['-B', script, socket], { timeout: 16000 });
+    const sent = state.calls.filter(row => row.method === 'turn/start');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].params.threadId, SESSION);
+    assert.equal(sent[0].params.input[0].text, 'List the apples.');
+  } finally { await api.close(); }
+});
+
 test('catalog lists enrollment and live inspection strips paths and redacts history', async (t) => {
   const { broker } = await fixture(t);
   assert.deepEqual(broker.list(), [{ id: 'os_fixture', label: 'Fixture', provider: 'codex', availability: 'unchecked' }]);

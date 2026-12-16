@@ -22,12 +22,15 @@ services:
     depends_on:
       voice:
         condition: service_healthy
+      controller:
+        condition: service_healthy
     networks: [sip, media]
     ports:
-      - "${ADDRESS:?}:5060:5060/udp"
+      - "${ADDRESS:?}:5061:5061/tcp"
       - "${ADDRESS:?}:18000-18009:18000-18009/udp"
     volumes:
       - "${DATA:?}/pjsip.conf:/etc/asterisk/pjsip.conf:ro"
+      - "${DATA:?}/private:/etc/asterisk/private:ro"
     healthcheck:
       test: ["CMD-SHELL", "asterisk -rx 'pjsip show endpoint 1001' | grep -q 'phone/1001' && asterisk -rx 'core show application AudioSocket' | grep -q 'AudioSocket('"]
       interval: 5s
@@ -37,7 +40,7 @@ services:
   voice:
     <<: *restricted
     image: ${VOICE:?}
-    networks: [egress, media]
+    networks: [egress, speech]
     environment:
       MODE: ${MODE:?}
     volumes:
@@ -52,9 +55,12 @@ services:
   controller:
     <<: *restricted
     image: ${CONTROLLER:?}
-    networks: [bridge]
+    networks: [bridge, media, speech]
+    environment:
+      MODE: ${MODE:?}
     ports:
       - "${ADDRESS:?}:9443:9443/tcp"
+      - "${ADDRESS:?}:9445:9445/tcp"
     volumes:
       - "${DATA:?}/state:/state"
       - "${DATA:?}/inventory:/inventory"
@@ -65,6 +71,8 @@ services:
       retries: 6
 
 networks:
+  speech:
+    internal: true
   media:
     internal: true
   egress: {}

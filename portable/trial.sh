@@ -14,7 +14,7 @@ printf 'deb [trusted=yes] file:%s ./\n' "$PWD" > /tmp/portable.list
 opts=(-o Dir::Etc::sourcelist=/tmp/portable.list -o Dir::Etc::sourceparts=-
       -o Acquire::Languages=none -o DPkg::Lock::Timeout=30)
 apt-get "${opts[@]}" update
-apt-get "${opts[@]}" install -y --no-install-recommends docker.io docker-compose-v2 python3-websockets qrencode
+apt-get "${opts[@]}" install -y --no-install-recommends docker.io docker-compose-v2 python3-websockets python3-pylibsrtp qrencode
 systemctl start docker
 docker load -i images.tar
 python3 -B -m unittest discover -s portable
