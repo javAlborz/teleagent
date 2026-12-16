@@ -17,7 +17,6 @@ from inventory import check, snapshot
 
 ROOT = Path('/var/lib/teleagent-portable-lab')
 HOST = '127.0.0.1'
-URI = 'sip:7@127.0.0.1'
 ROW = dict(source='native', provider='codex', id='abcde1234567', state='waiting', unread=False)
 
 
@@ -25,22 +24,24 @@ def md5(text):
     return hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
 
 
-def auth(challenge):
+def auth(challenge, uri):
     fields = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
     realm, nonce = fields['realm'], fields['nonce']
     cnonce = secrets.token_hex(8)
     password = (ROOT / 'password').read_text()
-    a1, a2 = md5(f'1001:{realm}:{password}'), md5('INVITE:' + URI)
+    a1, a2 = md5(f'1001:{realm}:{password}'), md5('INVITE:' + uri)
     digest = md5(f'{a1}:{nonce}:00000001:{cnonce}:auth:{a2}')
-    value = (f'Digest username="1001", realm="{realm}", nonce="{nonce}", uri="{URI}", '
+    value = (f'Digest username="1001", realm="{realm}", nonce="{nonce}", uri="{uri}", '
              f'response="{digest}", algorithm=MD5, qop=auth, nc=00000001, cnonce="{cnonce}"')
     if 'opaque' in fields:
         value += ', opaque="' + fields['opaque'] + '"'
     return value
 
 
-def handset():
+def handset(extension='7'):
     from pylibsrtp import Policy, Session
+    check(extension in ('7', '77'))
+    destination = f'sip:{extension}@{HOST}'
     ctx = ssl.create_default_context(cafile=str(ROOT / 'private/sip.crt'))
     with ctx.wrap_socket(socket.create_connection((HOST, 5061), timeout=5), server_hostname=HOST) as sip, \
             sip.makefile('rb') as stream, \
@@ -54,13 +55,13 @@ def handset():
         source = f'{HOST}:{sip.getsockname()[1]}'
         call_id = secrets.token_hex(16)
         tag = secrets.token_hex(6)
-        dest = '<' + URI + '>'
+        dest = '<' + destination + '>'
         sdp = ('v=0\r\no=phone 1 1 IN IP4 127.0.0.1\r\ns=lab\r\nc=IN IP4 127.0.0.1\r\n'
                f't=0 0\r\nm=audio {rtp.getsockname()[1]} RTP/SAVP 0\r\na=rtpmap:0 PCMU/8000\r\n'
                f'a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:{base64.b64encode(key).decode()}\r\n'
                'a=ptime:20\r\na=sendrecv\r\n')
 
-        def send(method, seq, branch, to=dest, digest='', uri=URI):
+        def send(method, seq, branch, to=dest, digest='', uri=destination):
             body = sdp if method == 'INVITE' else ''
             lines = [f'{method} {uri} SIP/2.0',
                      f'Via: SIP/2.0/TLS {source};branch=z9hG4bK{branch};rport;alias',
@@ -98,7 +99,7 @@ def handset():
         send('INVITE', 1, tag + 'a')
         denied, _ = expect(401, 1)
         send('ACK', 1, tag + 'a', denied['to'])
-        send('INVITE', 2, tag + 'b', digest=auth(denied['www-authenticate']))
+        send('INVITE', 2, tag + 'b', digest=auth(denied['www-authenticate'], destination))
         ok, body = expect(200, 2)
         contact = re.search('<([^>]+)>', ok['contact'])[1]
         send('ACK', 2, tag + 'c', ok['to'], uri=contact)
@@ -125,7 +126,7 @@ def handset():
                 pass
         send('BYE', 3, tag + 'd', ok['to'], uri=contact)
         expect(200, 3)
-        print('Matching SRTP echo frames', received, flush=True)
+        print('Matching SRTP echo frames', received, 'on', extension, flush=True)
         check(received >= 20)
 
 

@@ -37,6 +37,11 @@ cd ..
 dpkg-deb --build --root-owner-group subset subset.deb
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends asterisk ./subset.deb
 dpkg-query -W teleagent-asterisk-modules
-if dpkg-query -W asterisk-modules 2>/dev/null || dpkg-query -W liblua5.1-0 2>/dev/null; then exit 1; fi
+# A provided virtual package can appear in dpkg's database without an
+# installed version. Check both actual install status and the filesystem.
+dpkg-query -W -f='${Package} ${db:Status-Status}\n' > package-status
+if grep -Eq '^(asterisk-modules|liblua5\.1-0) installed$' package-status; then exit 1; fi
+[[ ! -e "/$modules/pbx_lua.so" ]]
+[[ -z $(find /usr/lib -name 'liblua5.1.so*' -print -quit) ]]
 apt-get check
-rm -rf -- subset subset.deb "$1"
+rm -rf -- subset subset.deb "$1" package-status

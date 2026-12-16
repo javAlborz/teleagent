@@ -20,7 +20,7 @@ def run():
     subprocess.run([cli, 'rotate', 'device'], check=True)
     check((ROOT / 'password').read_bytes() != password)
     password = (ROOT / 'password').read_bytes()
-    handset()
+    handset('77')
     backup = Path(subprocess.check_output([cli, 'backup'], text=True).strip())
     check(backup.parent == ROOT and not (backup / 'state').exists())
     check((backup / 'phone.db').stat().st_size > 0)
