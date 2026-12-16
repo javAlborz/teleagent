@@ -1,30 +1,34 @@
-# Portable status phone pilot
+# Portable phone pilot
 
 This is an unsigned development profile for a new, dedicated Ubuntu 24.04
 amd64 VM. Keep existing installations on their signed release. The pilot has
 no import path for their credentials, state, conversations or instructions.
 
-Asterisk authenticates one SIP handset on extension 7. It passes 8 kHz PCM
-directly to the voice service over a private [AudioSocket](https://docs.asterisk.org/Configuration/Channel-Drivers/AudioSocket/)
-network. A third container verifies status updates. Only the voice service can
+Asterisk authenticates one SIP handset over TLS and requires SRTP. It passes
+8 kHz PCM to the controller over an internal [AudioSocket](https://docs.asterisk.org/Configuration/Channel-Drivers/AudioSocket/)
+network. The controller admits one live call and opens a separate private
+connection to the voice service. Only the voice service can
 read the Realtime key, only Asterisk receives the SIP password and only the
 controller can update the inventory. No container mounts the Docker socket,
 a home directory or a native agent socket. The server requires no agent CLI.
 
-The Linux bridge connects outbound. It can run on a different machine. It
+The default Linux status bridge connects outbound. It can run on a different machine. It
 observes existing processes, never starts a session and accepts no remote
 commands. The optional tmux view and the native sessions can describe the
 same work. The phone lists them separately by number. An observation can
 contain only a pseudonymous ID, provider, source, status and unread bit.
 Session titles, paths, prompts, scrollback and history stay on the agent host.
 A snapshot expires after 35 seconds. If the bridge stops, status becomes
-unavailable. The phone cannot read messages, send instructions, answer
-approvals, resume on 77 or manage jobs. Use hangup to end the call.
+unavailable. The status bridge cannot read messages or send instructions.
+The [optional session relay](#optional-session-relay) uses a separate identity
+and requires an enrolled-session broker. Neither service answers approvals or
+manages jobs. Use hangup to end the call.
 
 ## Try it without a phone or account
 
 Use a fresh disposable VM with Docker Engine, Compose v2, Python 3.12,
-OpenSSL, python3-websockets and the reviewed source. Run from this directory.
+OpenSSL, python3-websockets, python3-pylibsrtp and the reviewed source.
+Run from this directory.
 The build fetches packages and images. The loopback test uses synthetic
 credentials, no model, no carrier, no tailnet and no paid audio. Allow a
 few GiB of free space for the build cache. The operator requires local root
@@ -59,10 +63,10 @@ proxy. The generated password is shared by that one device. An invitation
 or QR code is a temporary secret. Keep both out of recordings and logs.
 
 1. Restrict connectivity to the test devices. Only the test handset should
-   reach UDP 5060, UDP 18000–18009 and TCP 9444 on the server's Tailscale
-   IPv4 address. Allow only the bridge host on TCP 9443. Verify effective
-   reachability before adding credentials. SIP and RTP rely on the private
-   tunnel in this pilot. Do not expose them through public forwarding.
+   reach TCP 5061, UDP 18000–18009 and TCP 9444 on the server's Tailscale
+   IPv4 address. Allow only the bridge host on TCP 9443. Block TCP 9445
+   unless deliberately testing the session relay. Verify effective
+   reachability before adding credentials. Do not expose these ports publicly.
 2. Install Tailscale and qrencode. Join the server, handset and bridge host
    to the test tailnet. Enable MagicDNS and Tailscale HTTPS certificates for
    QR setup. Requesting a certificate can disclose the server DNS name via
@@ -99,11 +103,63 @@ or QR code is a temporary secret. Keep both out of recordings and logs.
    [Linphone provisioning](https://wiki.linphone.org/xwiki/wiki/public/view/Linphone/Remote%20Provisioning/)
    code within three minutes. The HTTPS server closes after one download.
    Repeating the command issues another URL for the same account. It does
-   not revoke a lost device. Retire the test instance if a secret escapes.
+   not revoke a lost device. Use `sudo ./teleagent rotate device` to replace
+   the password before issuing a new QR code.
 9. Dial 7. Ask which agents are active and which windows need attention.
    Check the answer against a synthetic session. Interrupt playback, then
    hang up. Record audio in each direction and the handset transport
    indicators separately. Synthetic echo cannot establish these results.
+
+## Optional session relay
+
+The agent machine needs a separately provisioned Teleagent native owner broker
+with its own catalog, host admission, emergency lock and local Unix listener.
+The status bridge alone cannot supply those capabilities. Use synthetic
+sessions only while the profile awaits independent release review.
+Do not install this trial alongside an existing live owner controller.
+
+The reviewed server command `sudo ./teleagent relay invite` issues a separate
+five-minute invitation. On a prepared disposable agent host,
+`sudo ./teleagent relay pair` reads it privately and creates a root-only
+credential. Pairing never enables the service. The example
+`teleagent-session-relay.service` requires host admission, the exact local
+broker socket, a systemd credential and a separate activation sentinel.
+Its Python source closure is relay.py, owner.py and inventory.py under
+/opt/teleagent-session-relay. Keep the service disabled until its identity,
+socket access and host policy have been independently reviewed. Only the
+agent host needs outbound TCP 9445. Revoke the binding at the server with
+`sudo ./teleagent relay revoke` and stop the corresponding agent service.
+
+| What to do | Result with the session relay |
+| --- | --- |
+| Dial 7 and say “list sessions” | A new phone thread with enrolled labels and groups |
+| Say “list waiting windows” or “list unread windows” | Picker observations, including split panes |
+| Say “select session two” and then “read it” | One bounded, redacted assistant reply |
+| Say “read the previous reply from session two” | The preceding available assistant reply |
+| Say “tell session two, list the apples” | One native instruction, with no second telephone prompt |
+| Hang up and dial 77 | Resume the selected target, frozen numbering and duplicate protection |
+| Dial 9 | Latch the controller lock and attempt to lock broker delivery |
+
+Dial 7 again to refresh the numbering. A departed target stays unavailable.
+Resume preserves selection, not raw conversation audio. A remote session
+retains its native permissions, including any previously authorized
+unrestricted mode. Only a final, committed caller transcription matching
+the command grammar can dispatch. Recognition mistakes can still cause
+unintended input. A native acceptance receipt does not establish completion.
+An ambiguous write is never resubmitted. Check the original session.
+
+The encrypted handset leg and the controller-owned connection must remain
+live through preparation. Voice never receives a reusable broker credential.
+The controller trusts the isolated voice process for the caller transcript.
+The broker rechecks the enrolled endpoint, fingerprint, turn, resource
+admission and lock. Session names, group names and the explicitly requested
+reply cross the private link and go to the voice provider. The status-only
+privacy boundary does not extend to an enabled session relay.
+
+The emergency lock persists in the controller database. If the relay is
+disconnected or busy, remote lock status may be unknown. No phone command
+unlocks it. Personally owned agents can continue work that already started.
+Do not assume that a disconnected call has stopped an agent.
 
 ## Lifecycle
 
@@ -111,14 +167,19 @@ The operator keeps a root-private directory under
 `/var/lib/teleagent-portable-lab`. It stores unique SIP and TLS material,
 the provider key, controller state, image IDs and the selected Compose
 definition. Treat it and local backups as credentials. The pilot uses
-schema 1 and refuses unknown versions. It cannot migrate a live deployment.
+schema 2 and refuses unknown versions. When all schema 1 lab containers are
+stopped, `upgrade` preserves their state in a separate private folder and
+creates new TLS and pairing identities. It never falls back to plaintext.
+There is no migration from an existing production phone deployment.
 A failed first start can be retried with `sudo ./teleagent retry` after
 fixing service health. Installation refuses an existing state directory.
 
 Use `sudo ./teleagent backup` to create a private local checkpoint. Retain
 the matching image IDs and local tags in Docker. The backup contains
 plaintext secrets and trusted Compose files. Keep it local, root-owned and
-mode 0700. It excludes pairing secrets and transient observations. Restore
+mode 0700. It includes a consistent local SQLite snapshot of phone selection,
+duplicate fences and lock state. It excludes pairing secrets and transient
+observations. Restore
 only a trusted checkpoint using `sudo ./teleagent restore /absolute/path`
 on a clean host with the same address and image tags. Restore generates
 a fresh controller identity and requires a new pairing. The checksum list
@@ -133,13 +194,20 @@ restart the prior selection. Use `sudo ./teleagent rollback` for an explicit
 reversal. Keep both image sets, both operator versions and the checkpoints
 until the trial ends. Dispose of the VM afterward.
 
+Use `sudo ./teleagent rotate tls` to renew the SIP certificate
+and `sudo ./teleagent rotate provider` for a new voice key. These commands
+checkpoint the current installation and recreate the affected container.
+Check the result with `sudo ./teleagent doctor`. A failure during rotation
+needs operator review before returning the handset to service.
+
 ## Release boundary
 
-This workflow builds unsigned trial images using the current Ubuntu package
-index. It does not implement the independent release authority's pinned
-offline inputs, repeat builds, scanner evidence or signing. None of these
-artifacts qualifies for production installation. Before enabling a persistent
-server, establish those controls, review network isolation and credential
-rotation, test a real handset and establish independently authenticated
-call and session identity for any future instruction path. The current
-single-host production controller keeps its local socket boundary.
+Two hosted jobs build normalized images using pinned [Ubuntu snapshot](https://snapshot.ubuntu.com/)
+indexes. Both test the images they export. A comparison job checks the
+complete offline archives byte for byte. The inventory job records packages
+and security findings for each image. A successful inventory job means the
+report was produced. Check the findings before considering release.
+No application job signs or approves a release. These remain development
+artifacts until the independent authority verifies the complete source,
+build isolation, inventories, scans and exact release identity. A signed
+release still requires separate network, device and host acceptance.

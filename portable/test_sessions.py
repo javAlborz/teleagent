@@ -1,15 +1,22 @@
 """Synthetic peers only. No agent process, private socket or real provider."""
 import asyncio
+import base64
 import json
 from pathlib import Path
 import runpy
 import secrets
 import tempfile
 import unittest
+from unittest.mock import patch
+import uuid
+
+import websockets
+import voice
+from media import Gate
 
 import bridge
 import controller
-from frames import ASK, frame
+from frames import ASK, frame, send
 from inventory import check
 from owner import Owner, validate_request
 from phone import Call, Ledger, command
@@ -205,3 +212,74 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kind, ASK)
         self.assertEqual(json.loads(payload)['item'], 'i1')
         self.assertTrue(reader.at_eof())
+
+    async def test_mock_provider_to_session_and_resume(self):
+        doors = {leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}
+        (self.root / 'doors').write_text(json.dumps(doors))
+        gate = Gate(self.root, 'realtime')
+        gate.channel = self.channel
+        self.addCleanup(gate.ledger.db.close)
+        prompts = []
+        requests = iter(['Tell session one: count apples.', 'Read it'])
+        original_open = asyncio.open_connection
+        original_read = Path.read_text
+
+        async def provider(ws):
+            # Only synthetic PCM, no microphone, credentials or outside network.
+            setup = json.loads(await ws.recv())
+            check(setup['session']['tools'] == [])
+            check('transcription' in setup['session']['audio']['input'])
+            await ws.send(json.dumps(dict(type='session.updated')))
+            while True:
+                message = json.loads(await ws.recv())
+                if message['type'] == 'response.create':
+                    prompts.append(message['response']['instructions'])
+                    await ws.send(json.dumps(dict(type='response.output_audio.delta',
+                        item_id='answer', delta=base64.b64encode(b'\x90' * 160).decode())))
+                    if len(prompts) % 2 == 0:
+                        await ws.wait_closed()
+                        return
+                elif message['type'] == 'input_audio_buffer.append':
+                    check(len(base64.b64decode(message['audio'])) == 160)
+                    for event in ('input_audio_buffer.speech_started', 'input_audio_buffer.committed',
+                                  'conversation.item.input_audio_transcription.completed'):
+                        await ws.send(json.dumps(dict(type=event, item_id='turn1',
+                            transcript=next(requests) if event.endswith('completed') else '')))
+
+        async def redirect(host, port, **kwargs):
+            if host == 'voice' and port == 9092:
+                return await original_open('127.0.0.1', audio.sockets[0].getsockname()[1])
+            check(host == '127.0.0.1')
+            return await original_open(host, port, **kwargs)
+
+        def private_read(path, *args, **kwargs):
+            return 'synthetic-only' if str(path) == '/run/provider' else original_read(path, *args, **kwargs)
+
+        async with asyncio.timeout(12), websockets.serve(provider, '127.0.0.1', 0) as remote, \
+                await asyncio.start_server(voice.call, '127.0.0.1', 0) as audio, \
+                await asyncio.start_server(gate.client, '127.0.0.1', 0) as pbx:
+            url = 'ws://127.0.0.1:' + str(remote.sockets[0].getsockname()[1])
+            with patch.dict(voice.os.environ, MODE='realtime'), patch.object(voice, 'URL', url), \
+                    patch.object(Path, 'read_text', private_read), patch.object(asyncio, 'open_connection', redirect):
+                for leg in ('unknown', '7', '77', '9'):
+                    reader, writer = await original_open('127.0.0.1', pbx.sockets[0].getsockname()[1])
+                    try:
+                        secret = uuid.UUID(doors[leg]).bytes if leg in doors else bytes(16)
+                        await send(writer, 1, secret)
+                        if leg in ('7', '77'):
+                            self.assertEqual((await frame(reader))[0], 0x10)
+                            await send(writer, 0x10, bytes(320))
+                            self.assertEqual((await frame(reader))[0], 0x10)
+                            await send(writer, 0, b'')
+                        self.assertEqual(await reader.read(), b'')
+                        while voice.busy or gate.active:
+                            await asyncio.sleep(.01)
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+        self.assertIn('Accepted', prompts[1])
+        self.assertIn('Resumed', prompts[2])
+        self.assertIn('example', prompts[3])
+        self.assertEqual(self.fixture.sent, ['count apples.'])
+        self.assertFalse(gate.ledger.unlocked())
+        self.assertTrue(self.fixture.revoked)

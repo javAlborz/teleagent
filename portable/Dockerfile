@@ -10,7 +10,8 @@ RUN rm /etc/apt/sources.list.d/ubuntu.sources \
     && cd /var/lib/apt/lists && sha256sum --check /opt/snapshot.sha256
 
 FROM base AS pbx
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends asterisk \
+COPY modules.sh pbx/modules.conf /opt/
+RUN bash /opt/modules.sh \
     && test -f /usr/lib/x86_64-linux-gnu/asterisk/modules/app_audiosocket.so \
     && rm -rf /var/lib/apt/lists/* /etc/asterisk/* /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable \
     && chmod 755 /etc/asterisk /var/lib/asterisk /var/spool/asterisk

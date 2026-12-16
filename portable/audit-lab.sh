@@ -48,6 +48,10 @@ for role in ('pbx','voice','controller'):
     required = {'pbx':'asterisk','voice':'python3-websockets','controller':'python3'}[role]
     if required not in {name for name,version in packages} or len(packages) < 40:
         raise SystemExit('incomplete package coverage')
+    if role == 'pbx':
+        names = {name for name,version in packages}
+        if 'teleagent-asterisk-modules' not in names or names & {'asterisk-modules','liblua5.1-0'}:
+            raise SystemExit('unexpected PBX module inventory')
     inventory = json.dumps(sorted(packages),separators=(',',':')).encode()
     p(role+'-packages.json').write_bytes(inventory)
     summary['images'][role] = dict(digest=image, packages=len(packages),

@@ -3,8 +3,9 @@
 Talk to Claude Code and OpenAI Codex over a SIP phone.
 
 The [portable installation pilot](portable/README.md) runs a separate
-three-container status phone on a disposable Linux host. It is experimental
-and cannot deliver instructions to agents.
+three-container phone on a disposable Linux host. Status pairing stays
+read-only. A separately paired, disabled-by-default session relay adds
+selection, recent replies and native instructions in a test deployment.
 
 Teleagent is the maintained continuation of the old Claude Phone project for the Hermes phone stack. The CLI command remains `claude-phone` for compatibility.
 
