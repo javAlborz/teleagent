@@ -113,3 +113,14 @@ jobs:
             ${{ runner.temp }}/portable-audit/*-packages.json
           retention-days: 7
           if-no-files-found: error
+      - name: Reject high or critical findings, secrets and outdated shadow utilities
+        run: |
+          cd "$RUNNER_TEMP/portable-audit"
+          jq -e '(.images | keys) == ["controller","pbx","voice"] and all(.images[]; .findings == [] and .secrets == 0)' summary.json
+          for role in pbx voice controller; do
+            jq -e '[.[] | select(.[0]=="login" or .[0]=="passwd")] | length==2' "$role-packages.json"
+            for package in login passwd; do
+              version=$(jq -er --arg name "$package" '.[]|select(.[0]==$name)|.[1]' "$role-packages.json")
+              dpkg --compare-versions "$version" ge '1:4.13+dfsg1-4ubuntu3.4'
+            done
+          done

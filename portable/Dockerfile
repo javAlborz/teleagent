@@ -3,13 +3,18 @@ COPY --from=trust /ca-certificates.crt /opt/apt-trust.crt
 COPY snapshot.sha256 /opt/
 RUN rm /etc/apt/sources.list.d/ubuntu.sources \
     && for suite in noble noble-updates noble-security; do \
-        echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261216T060000Z/ $suite main universe" >>/etc/apt/sources.list; \
+        echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261217T100000Z/ $suite main universe" >>/etc/apt/sources.list; \
     done \
     && printf 'Acquire::https::CaInfo "/opt/apt-trust.crt";\nAcquire::Retries "4";\nAcquire::By-Hash "no";\n' >/etc/apt/apt.conf.d/99portable \
     && apt-get --error-on=any update \
     && cd /var/lib/apt/lists && sha256sum --check /opt/snapshot.sha256
 
-FROM base AS pbx
+FROM base AS runtime
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        login=1:4.13+dfsg1-4ubuntu3.4 passwd=1:4.13+dfsg1-4ubuntu3.4 \
+    && apt-get check
+
+FROM runtime AS pbx
 COPY modules.sh pbx/modules.conf /opt/
 RUN bash /opt/modules.sh \
     && test -f /usr/lib/x86_64-linux-gnu/asterisk/modules/app_audiosocket.so \
@@ -22,7 +27,7 @@ RUN cd /etc/asterisk && touch acl.conf udptl.conf features.conf pjproject.conf c
 USER 20101:20101
 ENTRYPOINT ["/usr/sbin/asterisk","-f","-g","-C","/etc/asterisk/asterisk.conf"]
 
-FROM base AS python
+FROM runtime AS python
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3
 
 FROM python AS voice
