@@ -2,12 +2,27 @@ name: Offline portable pilot
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['portable/**', '.github/workflows/portable-test.yml']
+    paths: ['portable/**', 'deploy/portable/**', 'install.sh', '.github/workflows/portable-test.yml']
 
 permissions:
   contents: read
 
 jobs:
+  packaging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Validate the deployment profiles and build a disabled local broker
+        run: |
+          python3 -I -B deploy/portable/test_deployment.py
+          ./install.sh --broker "$RUNNER_TEMP/phone-agent"
   portable:
     strategy:
       fail-fast: false
@@ -37,6 +52,36 @@ jobs:
           path: ${{ runner.temp }}/*-files.json
           retention-days: 2
           if-no-files-found: error
+  kubernetes:
+    needs: portable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: unsigned-lab-inputs-a
+          path: inputs
+      - name: Exercise the identical images on a disposable K3s worker
+        run: bash deploy/portable/check-k3s.sh inputs/lab.tar
+  compose-installer:
+    needs: portable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: unsigned-lab-inputs-a
+          path: inputs
+      - name: Install from the reviewed lab archive with no local image cache
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-websockets python3-pylibsrtp
+          PHONE_INSTALL_ARCHIVE="$PWD/inputs/lab.tar" bash portable/check-lab.sh
   compare:
     needs: portable
     runs-on: ubuntu-24.04
@@ -84,3 +129,14 @@ jobs:
             ${{ runner.temp }}/portable-audit/*-packages.json
           retention-days: 7
           if-no-files-found: error
+      - name: Reject high or critical findings, secrets and outdated shadow utilities
+        run: |
+          cd "$RUNNER_TEMP/portable-audit"
+          jq -e '(.images | keys) == ["controller","pbx","voice"] and all(.images[]; .findings == [] and .secrets == 0)' summary.json
+          for role in pbx voice controller; do
+            jq -e '[.[] | select(.[0]=="login" or .[0]=="passwd")] | length==2' "$role-packages.json"
+            for package in login passwd; do
+              version=$(jq -er --arg name "$package" '.[]|select(.[0]==$name)|.[1]' "$role-packages.json")
+              dpkg --compare-versions "$version" ge '1:4.13+dfsg1-4ubuntu3.4'
+            done
+          done

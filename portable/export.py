@@ -114,7 +114,7 @@ def build(directory):
             index.append(manifest)
             legacy.append({'Config': 'blobs/sha256/' + image['digest'][7:], 'RepoTags': [tag],
                            'Layers': ['blobs/sha256/' + root['digest'][7:]]})
-            print(role, 'image', image['digest'], 'layer', root['digest'])
+            print(role, 'image', image['digest'], 'manifest', manifest['digest'], 'layer', root['digest'])
         put(out, 'index.json', canonical(dict(schemaVersion=2, mediaType=TYPES + 'index.v1+json',
                                                manifests=index)))
         put(out, 'manifest.json', canonical(legacy))

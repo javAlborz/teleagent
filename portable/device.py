@@ -77,7 +77,7 @@ def tls_identity(address, cert, key):
     return name
 
 
-def add(address, password):
+def add(address, password, *, phone_name=None):
     check(sys.stdout.isatty() and address != '127.0.0.1')
     with tempfile.TemporaryDirectory() as temp:
         cert, key = Path(temp) / 'cert.pem', Path(temp) / 'key.pem'
@@ -86,7 +86,7 @@ def add(address, password):
         tls.load_cert_chain(cert, key)
     token = '/' + secrets.token_urlsafe(32) + '.xml'
     deadline = time.monotonic() + 180
-    with Https((address, 9444), handler(token, profile(name, password), deadline)) as server:
+    with Https((address, 9444), handler(token, profile(phone_name or name, password), deadline)) as server:
         server.context = tls
         server.timeout = 1
         print('Scan in a fresh Linphone profile within three minutes.')

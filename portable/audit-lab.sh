@@ -41,7 +41,11 @@ for role in ('pbx','voice','controller'):
         raise SystemExit('scanner image identity differs')
     packages, issues, secrets = set(), set(), 0
     for target in data['Results']:
-        packages.update((x['Name'], x['Version']) for x in target.get('Packages', []))
+        for pkg in target.get('Packages', []):
+            epoch = str(pkg.get('Epoch') or 0)
+            release = pkg.get('Release') or ''
+            version = (epoch + ':' if epoch != '0' else '') + pkg['Version']
+            packages.add((pkg['Name'], version + ('-' + release if release else '')))
         issues.update((x['Severity'],x['VulnerabilityID'],x['PkgName'],x.get('FixedVersion',''))
                       for x in target.get('Vulnerabilities', []))
         secrets += len(target.get('Secrets', []))

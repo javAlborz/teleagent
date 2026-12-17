@@ -1,0 +1,44 @@
+[Unit]
+Description=Teleagent private native session broker
+Requires=teleagent-owner-session.socket
+After=teleagent-owner-session.socket local-fs.target
+ConditionPathExists=/etc/teleagent/owner-session/ENABLE
+ConditionPathExists=/etc/teleagent/owner-session/catalog.json
+ConditionPathExists=/etc/teleagent/owner-authority/epoch.json
+ConditionPathIsMountPoint=/var/lib/teleagent-owner-session
+
+[Service]
+Type=simple
+Sockets=teleagent-owner-session.socket
+User=@OWNER_UID@
+Environment=HOME=/var/lib/teleagent-owner-session
+Environment=PATH=/usr/bin:/bin
+WorkingDirectory=/
+ExecStart=/usr/bin/node /opt/teleagent-broker/claude-api-server/owner-session-broker-service.js
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/teleagent-owner-session
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+MemoryMax=128M
+MemorySwapMax=0
+CPUQuota=50%
+TasksMax=64
+LimitCORE=0
+KillMode=control-group
+Restart=no
