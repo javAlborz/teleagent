@@ -34,6 +34,21 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def check_image(role, image, config, manifest):
+    # Docker's classic store identifies images by configuration. The containerd
+    # store uses the selected OCI target instead. Never accept a tag, a prefix
+    # or the other role's digest, even when the underlying layers are shared.
+    descriptor = image.get('Descriptor')
+    expected = 'sha256:' + config
+    if descriptor is not None:
+        expected = 'sha256:' + manifest
+        require(isinstance(descriptor, dict) and
+                descriptor.get('mediaType') == 'application/vnd.oci.image.manifest.v1+json' and
+                descriptor.get('digest') == expected, f'{role} manifest mismatch.')
+    require(image.get('Id') == expected and image.get('Os') == 'linux' and
+            image.get('Architecture') == 'amd64', f'{role} container identity mismatch.')
+
+
 def load_bundle(path):
     # Keep one open file for the check and the input to Docker. Never unpack
     # guest packages on the operator's machine.
@@ -52,6 +67,15 @@ def load_bundle(path):
                 require(process.wait()==0,'Docker rejected the archive.')
 
 
+def check_images():
+    configs = json.loads((HERE/'images.json').read_bytes())
+    manifests = json.loads((HERE/'oci.json').read_bytes())
+    require(set(configs) == set(manifests) == {'pbx','voice','controller'}, 'Unexpected image roles.')
+    for role, expected in configs.items():
+        image, = json.loads(output('docker','image','inspect','teleagent-lab-'+role+':1'))
+        check_image(role, image, expected, manifests[role])
+
+
 def phone(args):
     require(os.getuid()==0,'Use sudo for --phone on a dedicated Linux machine.')
     require(not STATE.exists() and not STATE.is_symlink() and not Path('/opt/teleagent/current').exists(),
@@ -66,9 +90,7 @@ def phone(args):
                 'Private setup needs a terminal and qrencode.')
         run('tailscale','ip','-4',stdout=subprocess.DEVNULL)
     load_bundle(args.bundle)
-    for role, expected in json.loads((HERE/'images.json').read_bytes()).items():
-        actual = output('docker','image','inspect','--format','{{.Id}}','teleagent-lab-'+role+':1')
-        require(actual == 'sha256:'+expected, 'Container identity mismatch.')
+    check_images()
     cli = ['/usr/bin/python3','-I','-B',HERE/'operator.py']
     run(*cli,'install',*(['--lab'] if args.lab else []))
     run(*cli,'doctor')

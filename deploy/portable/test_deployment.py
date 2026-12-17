@@ -64,6 +64,26 @@ class Profile(unittest.TestCase):
                 setup['load_bundle'](path)
             cmd.assert_not_called()
 
+    def test_exact_identity_for_both_docker_stores(self):
+        configs=json.loads((here/'images.json').read_text())
+        for role, manifest in pins.items():
+            def verify(image):
+                setup['check_image'](role, image, configs[role], manifest)
+            classic=dict(Os='linux',Architecture='amd64',Id='sha256:'+configs[role])
+            pointer=dict(mediaType='application/vnd.oci.image.manifest.v1+json',digest='sha256:'+manifest)
+            modern=dict(classic,Id=pointer['digest'],Descriptor=pointer)
+            verify(classic)
+            verify(modern)
+            other=next(k for k in pins if k!=role)
+            for bad in (dict(classic,Id=pointer['digest']),dict(classic,Id='sha256:'+configs[other]),
+                        dict(classic,Architecture='arm64'),dict(modern,Id=classic['Id']),
+                        dict(modern,Descriptor={}),dict(modern,Descriptor='bogus'),
+                        dict(modern,Descriptor=dict(pointer,mediaType='application/vnd.oci.image.index.v1+json')),
+                        dict(modern,Descriptor=dict(pointer,digest='sha256:'+pins[other])),
+                        dict(modern,Id=pointer['digest'][:19])):
+                with self.assertRaises(SystemExit):
+                    verify(bad)
+
 
 if __name__ == '__main__':
     unittest.main()

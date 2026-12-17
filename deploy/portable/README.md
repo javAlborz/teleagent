@@ -24,7 +24,10 @@ You can copy lab.tar to a second clean server with the matching checkout
 and run the last two commands there. The installer checks the archive
 digest and all three image IDs, refuses existing installations and never
 pulls a replacement image. A digest check detects drift. It does not sign
-the software. Calling install.sh with no arguments keeps the original CLI
+the software. Docker's classic store reports the pinned configuration ID.
+With Docker's containerd store the installer checks both the manifest ID
+and its OCI descriptor. A wrong role, platform or descriptor stops the
+installation. Calling install.sh with no arguments keeps the original CLI
 installer behavior.
 
 For private development on a clean server, first follow the
