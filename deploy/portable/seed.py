@@ -54,8 +54,8 @@ def initialize(directory, address, lab, identity=None, name=None):
         key = getpass.getpass('Realtime API key: ').strip()
         check(16 <= len(key) <= 512 and key.isascii() and all(32 < ord(c) < 127 for c in key))
     directory.mkdir(mode=0o700)
-    for name in ('pbx','voice','controller','device'):
-        (directory/name).mkdir(mode=0o700)
+    for role in ('pbx','voice','controller','device'):
+        (directory/role).mkdir(mode=0o700)
     pbx = directory/'pbx'
     owner = directory/'controller'
     password = secrets.token_hex(24)

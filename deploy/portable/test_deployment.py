@@ -4,7 +4,7 @@ import json
 import runpy
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 here = Path(__file__).parent
 manifest = runpy.run_path(str(here/'manifests.py'))
@@ -13,6 +13,23 @@ pins = json.loads((here/'oci.json').read_text())
 
 
 class Profile(unittest.TestCase):
+    def test_device_keeps_verified_gateway_hostname(self):
+        seed = runpy.run_path(str(here/'seed.py'))
+        initialize = seed['initialize']
+        address = '100.64.0.10'
+        hostname = 'phone.example.ts.net'
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)/'new'
+            identity = Path(work)/'identity'
+            validate = Mock(return_value=(b'cert', b'key'))
+            with patch.dict(initialize.__globals__, validated_identity=validate), \
+                    patch('sys.stdin.isatty', return_value=True), \
+                    patch('getpass.getpass', return_value='disposable-test-input'):
+                initialize(root,address,False,identity,hostname)
+            validate.assert_called_once_with(identity,hostname,address)
+            self.assertEqual((root/'device/hostname').read_text(),hostname)
+            self.assertIn('external_media_address='+address,(root/'pbx/pjsip.conf').read_text())
+
     def resources(self, mode='staged'):
         ns = 'teleagent-lab' if mode=='lab' else 'teleagent'
         docs = manifest['objects'](ns, mode, 'test', pins)
