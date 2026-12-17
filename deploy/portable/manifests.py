@@ -123,7 +123,7 @@ def objects(namespace, mode, node, ids):
         digest = ids[role]
         if not re.fullmatch('[a-f0-9]{64}', digest):
             raise ValueError('bad image digest')
-        image = 'docker.io/library/teleagent-lab-' + role + ':' + digest
+        image = 'docker.io/library/teleagent-lab-' + role + '@sha256:' + digest
         add('apps/v1', 'Deployment', role, deployment(role, uid, image, mode, node))
     # No Internet access in the lab. Only voice can open external TLS in private mode.
     add('networking.k8s.io/v1','NetworkPolicy','isolate',
@@ -160,7 +160,7 @@ if __name__ == '__main__':
     parser.add_argument('--namespace', default='teleagent')
     parser.add_argument('--mode', choices=['staged','lab','private-test'], default='staged')
     parser.add_argument('--node')
-    parser.add_argument('--images', type=Path, default=Path(__file__).with_name('images.json'))
+    parser.add_argument('--images', type=Path, default=Path(__file__).with_name('oci.json'))
     args = parser.parse_args()
     items = objects(args.namespace, args.mode, args.node, json.loads(args.images.read_text()))
     print(json.dumps(dict(apiVersion='v1',kind='List',items=items), indent=2))

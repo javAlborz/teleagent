@@ -32,16 +32,21 @@ for n in {1..100}; do
     sleep 2
 done
 k get nodes
-k -n kube-system rollout status deploy/coredns --timeout=100s
-k -n kube-system rollout status deploy/local-path-provisioner --timeout=100s
+for addon in coredns local-path-provisioner; do
+    sudo "$work/k3s" kubectl -n kube-system wait --for=create deployment/"$addon" --timeout=100s
+    sudo "$work/k3s" kubectl -n kube-system rollout status deployment/"$addon" --timeout=100s
+done
 k create namespace teleagent-lab
 k label namespace teleagent-lab pod-security.kubernetes.io/enforce=restricted
 tar -xOf "$archive" images.tar | sudo "$work/k3s" ctr images import -
 for role in pbx controller voice; do
     digest=$(jq -er --arg r "$role" '.[$r]' "$src/images.json")
     name=docker.io/library/teleagent-lab-$role
-    sudo "$work/k3s" ctr images tag "$name:1" "$name:$digest"
-    sudo "$work/k3s" crictl inspecti "$name:$digest" |jq -e --arg d "sha256:$digest" '.status.id==$d'
+    ref="$name@sha256:$(jq -er --arg r "$role" '.[$r]' "$src/oci.json")"
+    if ! sudo "$work/k3s" crictl inspecti "$ref" >/dev/null 2>&1; then
+        sudo "$work/k3s" ctr images tag "$name:1" "$ref"
+    fi
+    sudo "$work/k3s" crictl inspecti "$ref" |jq -e --arg d "sha256:$digest" '.status.id==$d'
 done
 /usr/bin/python3 -I -B "$src/manifests.py" --mode lab --namespace teleagent-lab --node pilot > "$work/spec.json"
 k apply -f "$work/spec.json"
