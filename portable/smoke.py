@@ -1,4 +1,4 @@
-"""Synthetic loopback-only handset and status bridge for a disposable guest."""
+"""Synthetic handset and status bridge for a disposable guest or CI cluster."""
 import asyncio
 import base64
 import hashlib
@@ -38,7 +38,7 @@ def auth(challenge, uri):
     return value
 
 
-def handset(extension='7'):
+def handset(extension='7', *, routed=False):
     from pylibsrtp import Policy, Session
     check(extension in ('7', '77'))
     destination = f'sip:{extension}@{HOST}'
@@ -50,13 +50,14 @@ def handset(extension='7'):
         key = secrets.token_bytes(30)
         sender = Session(policy=Policy(key=key, ssrc_type=Policy.SSRC_ANY_OUTBOUND))
         sip.settimeout(4)
-        rtp.bind((HOST, 0))
+        local = sip.getsockname()[0] if routed else HOST
+        rtp.bind((local, 0))
         rtp.setblocking(False)
-        source = f'{HOST}:{sip.getsockname()[1]}'
+        source = f'{local}:{sip.getsockname()[1]}'
         call_id = secrets.token_hex(16)
         tag = secrets.token_hex(6)
         dest = '<' + destination + '>'
-        sdp = ('v=0\r\no=phone 1 1 IN IP4 127.0.0.1\r\ns=lab\r\nc=IN IP4 127.0.0.1\r\n'
+        sdp = (f'v=0\r\no=phone 1 1 IN IP4 {local}\r\ns=lab\r\nc=IN IP4 {local}\r\n'
                f't=0 0\r\nm=audio {rtp.getsockname()[1]} RTP/SAVP 0\r\na=rtpmap:0 PCMU/8000\r\n'
                f'a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:{base64.b64encode(key).decode()}\r\n'
                'a=ptime:20\r\na=sendrecv\r\n')
@@ -104,6 +105,8 @@ def handset(extension='7'):
         contact = re.search('<([^>]+)>', ok['contact'])[1]
         send('ACK', 2, tag + 'c', ok['to'], uri=contact)
         media = int(re.search(r'm=audio (\d+)', body)[1])
+        if routed:
+            check(f'c=IN IP4 {HOST}' in body.splitlines())
         check(18000 <= media <= 18009)
         check('RTP/SAVP' in body)
         answer = re.search(r'a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:([A-Za-z0-9+/=]+)', body)
