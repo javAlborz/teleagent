@@ -66,6 +66,22 @@ jobs:
           path: inputs
       - name: Exercise the identical images on a disposable K3s worker
         run: bash deploy/portable/check-k3s.sh inputs/lab.tar
+  compose-installer:
+    needs: portable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: unsigned-lab-inputs-a
+          path: inputs
+      - name: Install from the reviewed lab archive with no local image cache
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-websockets python3-pylibsrtp
+          PHONE_INSTALL_ARCHIVE="$PWD/inputs/lab.tar" bash portable/check-lab.sh
   compare:
     needs: portable
     runs-on: ubuntu-24.04

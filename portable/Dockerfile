@@ -12,6 +12,8 @@ RUN rm /etc/apt/sources.list.d/ubuntu.sources \
 FROM base AS runtime
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         login=1:4.13+dfsg1-4ubuntu3.4 passwd=1:4.13+dfsg1-4ubuntu3.4 \
+    && test "$(dpkg-query -W -f='${Version}' login)" = '1:4.13+dfsg1-4ubuntu3.4' \
+    && test "$(dpkg-query -W -f='${Version}' passwd)" = '1:4.13+dfsg1-4ubuntu3.4' \
     && apt-get check
 
 FROM runtime AS pbx

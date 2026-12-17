@@ -15,7 +15,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
 PHONE = PROJECT/'portable'
-BUNDLE = 'c0ac6cd9415b420fcfbe8c066988320ec19036c358012de7d82da25d62d91dc2'
+BUNDLE = '62e0aa83fd7014960daa13d803cc0b95d2c9b571a106ef1a0dceedfd00fd17d5'
 STATE = Path('/var/lib/teleagent-portable-lab')
 STATUS = ['teleagent','controller.py','bridge.py','inventory.py','discover.py','device.py']
 RELAY = ['relay.py','owner.py','inventory.py','teleagent-session-relay.service']
@@ -44,10 +44,12 @@ def load_bundle(path):
         with tarfile.open(fileobj=raw, mode='r:') as archive:
             image = archive.getmember('images.tar')
             require(image.isfile() and image.size < 1024**3, 'Unexpected image member')
-            with archive.extractfile(image) as stream, tempfile.TemporaryFile() as images:
-                shutil.copyfileobj(stream, images, length=1024**2)
-                images.seek(0)
-                run('docker','load',stdin=images)
+            # Do not unpack paths or copy the uncompressed image to a host file.
+            with archive.extractfile(image) as stream, subprocess.Popen(
+                    ['docker','load'],stdin=subprocess.PIPE) as process:
+                with process.stdin:
+                    shutil.copyfileobj(stream, process.stdin, length=1024**2)
+                require(process.wait()==0,'Docker rejected the archive.')
 
 
 def phone(args):

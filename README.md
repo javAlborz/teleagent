@@ -2,8 +2,9 @@
 
 Talk to Claude Code and OpenAI Codex over a SIP phone.
 
-The [portable installation pilot](portable/README.md) runs a separate
-three-container phone on a disposable Linux host. Status pairing stays
+The [portable installation guide](deploy/portable/README.md) covers Docker
+Compose and Kubernetes on a fresh Linux host. Both use the same three
+images. [Status pairing](portable/README.md) stays
 read-only. A separately paired, disabled-by-default session relay adds
 selection, recent replies and native instructions in a test deployment.
 

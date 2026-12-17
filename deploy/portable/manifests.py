@@ -130,8 +130,12 @@ def objects(namespace, mode, node, ids):
         dict(podSelector={}, policyTypes=['Ingress','Egress']))
     dns = {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name':'kube-system'}},
            'podSelector': {'matchLabels': {'k8s-app':'kube-dns'}}}
-    proxy = {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name':'tailscale'}},
-             'podSelector': {'matchLabels': {'tailscale.com/managed':'true'}}}
+    def proxy(service):
+        return {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name':'tailscale'}},
+                'podSelector': {'matchLabels': {
+                    'tailscale.com/managed':'true', 'tailscale.com/parent-resource-type':'svc',
+                    'tailscale.com/parent-resource-ns':namespace,
+                    'tailscale.com/parent-resource':service}}}
     for role in ROLES:
         ingress, egress = [], []
         if role != 'voice' or mode != 'lab':
@@ -143,8 +147,8 @@ def objects(namespace, mode, node, ids):
                 ingress.append({'from':[peer(src)], 'ports':net_ports(PORTS[dst])})
         if mode != 'lab':
             if role in ('pbx','controller'):
-                ports = SIP if role == 'pbx' else PORTS['status'] + PORTS['relay']
-                ingress.append({'from':[proxy], 'ports':net_ports(ports)})
+                for name in (['pbx'] if role == 'pbx' else ['status','relay']):
+                    ingress.append({'from':[proxy(name)], 'ports':net_ports(PORTS[name])})
             else:
                 excluded = ['0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8',
                             '169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','240.0.0.0/4']

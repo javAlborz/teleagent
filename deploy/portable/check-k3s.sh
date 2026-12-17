@@ -83,10 +83,15 @@ PY
 }
 ready
 dial 7
+context=$(k config current-context)
+ln -s "$work/k3s" "$work/kubectl"
+sudo env PATH="$work:/usr/bin:/bin" KUBECONFIG=/etc/rancher/k3s/k3s.yaml /usr/bin/python3 -I -B "$src/cluster.py" \
+    --context "$context" --namespace teleagent-lab checkpoint
 k exec deploy/controller -c controller -- python3 -c 'from pathlib import Path; assert Path("/state/phone.db").stat().st_size; Path("/state/probe").write_text("ok")'
 k exec deploy/voice -- python3 -c 'from pathlib import Path; assert not Path("/state/phone.db").exists()'
 k rollout restart deploy/controller deploy/pbx deploy/voice
 ready
 k exec deploy/controller -c controller -- python3 -c 'from pathlib import Path; assert Path("/state/probe").read_text()=="ok"'
+k exec deploy/controller -c controller -- python3 -c 'from pathlib import Path; assert len(list(Path("/state").glob("checkpoint-*/phone.db")))==1'
 dial 77
 echo 'PASS Kubernetes SIP, SRTP, replacement and PVC retention'
