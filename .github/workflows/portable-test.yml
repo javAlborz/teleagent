@@ -8,6 +8,21 @@ permissions:
   contents: read
 
 jobs:
+  packaging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Validate the deployment profiles and build a disabled local broker
+        run: |
+          python3 -I -B deploy/portable/test_deployment.py
+          ./install.sh --broker "$RUNNER_TEMP/phone-agent"
   portable:
     strategy:
       fail-fast: false

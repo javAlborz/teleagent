@@ -85,6 +85,8 @@ def handset(extension='7', *, routed=False):
                     if line == b'\r\n':
                         break
                     lines.append(line.decode().strip())
+                if not lines[0].startswith('SIP/2.0 '):
+                    raise ValueError('PBX ended the call before the echo test completed')
                 status = int(lines[0].split()[1])
                 headers = {k.lower(): v.strip() for k, v in (s.split(':', 1) for s in lines[1:])}
                 size = int(headers.get('content-length', 0))

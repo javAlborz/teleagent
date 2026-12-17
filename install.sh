@@ -1,6 +1,14 @@
 #!/bin/bash
 set -e
 
+# Preserve the original piped CLI installer. Portable modes run from a checkout.
+case "${1:-}" in
+  --phone|--agent|--broker|--help)
+    root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+    exec /usr/bin/python3 -I -B "$root/deploy/portable/setup.py" "$@"
+    ;;
+esac
+
 # Claude Phone CLI Installer
 # Usage: curl -sSL https://raw.githubusercontent.com/.../install.sh | bash
 

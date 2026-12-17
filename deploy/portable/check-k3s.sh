@@ -19,7 +19,7 @@ k() { sudo "$work/k3s" kubectl --namespace=teleagent-lab "$@"; }
 finish() {
     code=$?
     if (( code )); then
-        k get pods,pvc -o wide || true
+        k get pods,pvc,service,endpointslice -o wide || true
         k get events --sort-by=.lastTimestamp |tail -18 || true
         for role in pbx voice controller; do k logs deployment/"$role" --tail=15 || true; done
     fi
@@ -59,6 +59,17 @@ cp "$work/config/device/password" "$work/config/password"
 ln -s pbx "$work/config/private"
 ready() {
     for role in controller voice pbx; do k rollout status deploy/"$role" --timeout=120s; done
+    # Rollout completion precedes service endpoint convergence. Exercise both
+    # application links from the real restricted pods before making any calls.
+    for n in {1..30}; do
+        if k exec deploy/pbx -- /bin/bash -ec 'exec 3<>/dev/tcp/controller/9091' &&
+           k exec deploy/controller -c controller -- python3 -c 'import socket; socket.create_connection(("voice",9092),2).close()'; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo 'Media services did not become reachable' >&2
+    return 1
 }
 dial() {
     /usr/bin/python3 -I -B - "$work/config" "$ip" "$1" <<'PY'
