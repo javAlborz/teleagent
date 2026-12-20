@@ -110,6 +110,45 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await self.server.wait_closed()
         self.ledger.db.close()
 
+    async def test_navigation_preserves_numbers_without_delivery(self):
+        self.fixture.labels = ['Test ' + str(i) for i in range(1, 8)]
+        async def say(key, words):
+            return await self.call.respond(key, words)
+        self.assertIn('Garden, 7', await say('a', 'list groups'))
+        first = await say('b', 'List sessions in garden.')
+        self.assertIn('Session 5 ', first)
+        self.assertNotIn('Session 6 ', first)
+        self.assertIn('Session 6 ', await say('c', 'next page'))
+        self.assertEqual(await say('d', 'previous page'), first)
+        self.assertIn('Selected', await say('e', 'select session two'))
+        self.fixture.labels.remove('Test 3')
+        self.assertIn('Test 4', await say('f', 'next session'))
+        self.assertIn('Session 4 ', await say('g', 'current session'))
+        self.assertIn('Test 2', await say('h', 'previous session'))
+        self.assertEqual(await say('i', 'Goodbye!'), '')
+        self.assertFalse(self.call.live())
+        self.assertEqual(self.fixture.sent, [])
+
+    async def test_readiness_does_not_take_a_voice_slot(self):
+        class Writer:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        for active in (False, True):
+            with patch.object(voice, 'busy', active), patch('builtins.print') as output:
+                reader = asyncio.StreamReader()
+                writer = Writer()
+                task = asyncio.create_task(voice.call(reader, writer))
+                await asyncio.sleep(.01)
+                self.assertEqual(voice.busy, active)
+                reader.feed_eof()
+                await task
+                self.assertEqual(voice.busy, active)
+                self.assertTrue(writer.closed)
+                output.assert_not_called()
+
     async def test_list_picker_read_send(self):
         self.assertIn('Garden', await self.call.respond('a', 'list groups'))
         self.assertIn('waiting, unread', await self.call.respond('b', 'waiting windows'))

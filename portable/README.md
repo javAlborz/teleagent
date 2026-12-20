@@ -211,3 +211,18 @@ No application job signs or approves a release. These remain development
 artifacts until the independent authority verifies the complete source,
 build isolation, inventories, scans and exact release identity. A signed
 release still requires separate network, device and host acceptance.
+
+### Navigating an enrolled phone
+
+Say “list groups” for counts, then “sessions in Garden” for a specific
+group. Lists use five results per page. Say “next page”, “previous page”
+or “repeat page”. Group filters keep the original session numbers.
+Select by number first. “Next session” and “previous session” then move
+through the full numbered list, skipping sessions that have left.
+“Current session” checks the selection. “Goodbye” closes a paired call.
+Resume with 77. A new call on 7 gets fresh numbers.
+
+A TCP readiness check does not reserve the voice slot. The controller
+logs duration, request count, whether this was a resume and whether a
+selection exists. These fields contain no session labels or speech.
+An ended call does not establish that the handset heard a response.

@@ -3,6 +3,7 @@ import asyncio
 import json
 import secrets
 import uuid
+import time
 
 from inventory import check
 from frames import ASK, ANSWER, START, frame, send
@@ -47,6 +48,7 @@ class Gate:
             check(not self.active and self.ledger.unlocked())
             call = Call(self.ledger, self.channel, leg == '77',
                         lambda: not reader.at_eof() and not writer.is_closing())
+            started = time.monotonic()
             self.active = call
             try:
                 async with asyncio.timeout(600):
@@ -54,6 +56,8 @@ class Gate:
             finally:
                 call.closed = True
                 self.active = None
+                print(f'Call ended. Resume={leg == "77"} seconds={int(time.monotonic()-started)} '
+                      f'requests={len(call.seen)} selected={call.target is not None}', flush=True)
         except Exception:
             pass
         finally:
@@ -88,6 +92,10 @@ class Gate:
                 try:
                     check(paired and peer is self.channel.writer)
                     reply = await call.respond(query['item'], query['text'])
+                    if call.closed:
+                        voice.close()
+                        handset.close()
+                        return
                     if call.live() and peer is self.channel.writer:
                         await send(voice, ANSWER, {'item': query['item'], 'reply': reply[:5000]})
                 except Exception:
