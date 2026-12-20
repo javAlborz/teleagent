@@ -172,25 +172,35 @@ busy = False
 
 async def call(reader, writer):
     global busy
-    if busy:
-        writer.close()
-        return
-    busy = True
+    # TCP readiness checks connect and close without an AudioSocket header.
+    # Do not let a probe reserve the single active call, even briefly.
+    admitted = False
     try:
-        async with asyncio.timeout(605):
+        try:
             kind, value = await asyncio.wait_for(frame(reader), 3)
-            check(kind == 1 and len(value) == 16)
+        except asyncio.IncompleteReadError:
+            return
+        check(kind == 1 and len(value) == 16)
+        if busy:
+            return
+        busy = admitted = True
+        async with asyncio.timeout(605):
             if os.environ.get('MODE') == 'echo':
                 await receive_audio(reader, lambda pcm: send_audio(writer, pcm))
             elif os.environ.get('MODE') == 'realtime':
                 kind, data = await asyncio.wait_for(frame(reader), 3)
                 check(kind == START)
                 await realtime(reader, writer, json.loads(data))
+    except asyncio.IncompleteReadError:
+        print('Voice transport closed', flush=True)
+    except TimeoutError:
+        print('Voice connection timed out', flush=True)
     except Exception:
-        print('Call closed before completion', flush=True)
+        print('Voice session error' if admitted else 'Invalid voice handshake', flush=True)
     finally:
         writer.close()
-        busy = False
+        if admitted:
+            busy = False
 
 
 async def main():

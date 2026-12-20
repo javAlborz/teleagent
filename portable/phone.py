@@ -1,7 +1,6 @@
 """Controller-owned call state, fixed voice commands and durable dispatch fences."""
 import hashlib
 import json
-import json
 import re
 import secrets
 import sqlite3
@@ -11,6 +10,7 @@ from inventory import check, encode
 from owner import plain
 
 WORDS = 'zero one two three four five six seven eight nine ten eleven twelve'.split()
+PAGE = 5
 NUMBER = r'(?:[1-9][0-9]{0,2}|' + '|'.join(WORDS[1:]) + ')'
 UNCERTAIN = 'Delivery is uncertain. Check the original session. Do not retry automatically.'
 
@@ -32,6 +32,20 @@ def command(text):
     if send:
         return 'send', number(send[1]), plain(send[2])
     text = text.lower().rstrip('.?!')
+    if re.fullmatch(prefix + r'(?:goodbye|good bye|hang up|end (?:the )?call)', text):
+        return 'hangup', None, None
+    if text in ('more', 'next page', 'continue listing', 'previous page', 'repeat page'):
+        return 'page', None, text
+    if re.fullmatch(prefix + r'(?:(?:list|show|what are) (?:my |the )?)?groups', text):
+        return 'groups', None, None
+    group = re.fullmatch(prefix + r'(?:list |show )?sessions (?:in|for) (?:group )?(.+)', text)
+    if group:
+        return 'group', None, group[1]
+    if text in ('what is selected', "what's selected", 'current session', 'which session is selected'):
+        return 'current', None, None
+    step = re.fullmatch(prefix + r'(?:select |open )?(?:the )?(next|previous) session', text)
+    if step:
+        return 'step', None, step[1]
     read = re.fullmatch(prefix + rf'read (?:the )?(?:(last|previous) reply (?:from|of) )?'
                        rf'(?:session ({NUMBER})|it)(?: again)?', text)
     if read:
@@ -115,6 +129,7 @@ class Call:
         self.thread, self.target = ledger.begin(resume)
         self.identity = secrets.token_hex(32)
         self.catalog = None
+        self.page = None
         self.seen = set()
         self.closed = False
         self.busy = False
@@ -135,6 +150,13 @@ class Call:
         live = {r['target']: r for r in rows}
         return [live.get(ref) for ref in self.catalog]
 
+    def present(self, lines, offset=0):
+        self.page = lines, offset
+        result = lines[offset:offset + PAGE]
+        if len(lines) > offset + PAGE:
+            result = result + ['Say next page for more.']
+        return '\n'.join(result)
+
     async def respond(self, item, text):
         check(self.live() and not self.busy and re.fullmatch('[a-zA-Z0-9_-]{1,128}', item))
         check(item not in self.seen and len(self.seen) < 200)
@@ -142,8 +164,19 @@ class Call:
         self.busy = True
         try:
             action, slot, arg = command(text)
+            if action == 'hangup':
+                self.closed = True
+                return ''
+            if action == 'page':
+                if self.page is None:
+                    return 'List sessions, groups or windows first.'
+                lines, offset = self.page
+                shift = {'previous page': -PAGE, 'repeat page': 0}.get(arg, PAGE)
+                if not 0 <= offset + shift < len(lines):
+                    return 'No more pages in that direction.'
+                return self.present(lines, offset + shift)
             if action == 'help':
-                return ('Say list sessions, list waiting windows, select session two, '
+                return ('Say list groups, sessions in a group, next page, waiting windows, select session two, '
                         'read session two, or tell session two followed by a message.')
             if action == 'windows':
                 result = await self.channel.request(self.request(action, item), self.live)
@@ -152,18 +185,43 @@ class Call:
                     filters.add('working')
                 names = [f"{', '.join(w['groups'])} {w['label']} {w['agent']} {', '.join(w['states'])}"
                          for w in result['windows'] if not filters or filters.intersection(w['states'])]
-                return '\n'.join(names) or 'No matching windows.'
+                return self.present(names or ['No matching windows.'])
             rows = await self.lookup()
             check(self.live())
-            if action == 'list':
+            if action == 'current':
+                for i, row in enumerate(rows, 1):
+                    if row and row['target'] == self.target:
+                        return f"Session {i} {row['provider']} {row['label']}."
+                return 'No available session selected.'
+            if action == 'step':
+                current = next((i for i, row in enumerate(rows) if row and row['target'] == self.target), None)
+                if current is None:
+                    return 'Select a session by number first.'
+                step = 1 if arg == 'next' else -1
+                slot = next((i + 1 for i in range(current + step, len(rows) if step == 1 else -1, step)
+                             if rows[i]), None)
+                if slot is None:
+                    return 'No more sessions in that direction.'
+                action = 'select'
+            if action == 'groups':
+                counts = {}
+                for row in rows:
+                    if row:
+                        for group in set(row['groups']):
+                            counts[group] = counts.get(group, 0) + 1
+                return self.present([f'{g}, {counts[g]}' for g in sorted(counts, key=str.casefold)]
+                                    or ['No verified groups.'])
+            if action in ('list', 'group'):
                 lines = []
                 for i, row in enumerate(rows, 1):
-                    if row is not None:
+                    if row is not None and (action == 'list' or any(
+                            group.casefold() == arg.casefold() for group in row['groups'])):
                         name = f"{row['provider']} {row['label']}"
                         groups = ', '.join(row['groups']) or 'no verified group'
                         selected = ' selected' if row['target'] == self.target else ''
                         lines.append(f'Session {i} {name} in {groups}{selected}')
-                return '\n'.join(lines) or 'No enrolled sessions available.'
+                return self.present(lines or ['No matching sessions.' if action == 'group'
+                                              else 'No enrolled sessions available.'])
             if slot is not None:
                 check(0 < slot <= len(rows))
                 row = rows[slot - 1]
