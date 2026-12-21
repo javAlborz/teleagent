@@ -28,6 +28,7 @@ class Synthetic:
     def __init__(self):
         self.sent = []
         self.labels = ['Test one', 'Test two']
+        self.provider = 'codex'
         self.uncertain = False
         self.drift = False
         self.on_prepare = lambda: None
@@ -40,7 +41,7 @@ class Synthetic:
             return dict(ready=not self.revoked, deliveryPolicy='native-session-permissions-v1')
         if route == 'context':
             return dict(groups=[dict(id='g1', name='Garden')], sessions=[
-                dict(id='test_' + label, label=label, provider='codex', groupIds=['g1'])
+                dict(id='test_' + label, label=label, provider=self.provider, groupIds=['g1'])
                 for label in self.labels])
         if route == 'windows':
             return dict(windows=[dict(name='Demo', groups=['Garden'], panes=[
@@ -51,7 +52,7 @@ class Synthetic:
         if route == 'inspect':
             label = body['id'][5:]
             check(label in self.labels)
-            result = dict(id=body['id'], label=label, provider='codex', activeTurnId='turn',
+            result = dict(id=body['id'], label=label, provider=self.provider, activeTurnId='turn',
                           sessionFingerprint='a' * 64)
             if body['history']:
                 check(body['selection']['role'] == 'assistant')
@@ -60,7 +61,7 @@ class Synthetic:
         if route == 'prepare':
             self.on_prepare()
             return dict(id=body['id'], label=body['id'][5:], planHash='3' * 64, request=dict(
-                operationId=body['operationId'], message=body['message'], provider='codex',
+                operationId=body['operationId'], message=body['message'], provider=self.provider,
                 sessionFingerprint='a' * 64, expectedTurnId='new' if self.drift else 'turn'))
         if route == 'forward':
             self.sent.append(body['request']['message'])
@@ -159,6 +160,45 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             await self.call.respond('d', 'Tell session one: count the pears.')
         self.assertIn('Duplicate', await self.call.respond('e', 'Tell session two: count the apples.'))
         self.assertEqual(len(self.fixture.sent), 1)
+
+    async def test_visible_window_without_enrollment_has_no_number(self):
+        self.fixture.labels = []
+        self.assertIn('Demo claude', await self.call.respond('a', 'waiting windows'))
+        self.assertIn('No enrolled', await self.call.respond('b', 'list sessions'))
+        for item, text in [('c', 'Read session one'), ('d', 'Tell session one: hello')]:
+            self.assertIn('unavailable', await self.call.respond(item, text))
+        self.assertFalse(set(self.fixture.routes) - {'health', 'windows', 'context'})
+        self.assertFalse(self.fixture.sent)
+
+    async def test_claude_acknowledgement_is_not_completion(self):
+        self.fixture.provider = 'claude'
+        self.assertIn('claude', await self.call.respond('a', 'list sessions'))
+        reply = await self.call.respond('b', 'Tell session one: hello')
+        self.assertIn('Completion unknown', reply)
+        self.assertEqual(self.fixture.sent, ['hello'])
+        self.assertIn('example', await self.call.respond('c', 'read it'))
+        self.assertEqual(self.fixture.routes.count('forward'), 1)
+
+    async def test_lost_receipt_then_reconnect_preserves_claim(self):
+        original = self.agent.rpc
+
+        async def disconnect(route, body=None):
+            result = await original(route, body)
+            if route == 'forward':
+                self.channel.writer.close()
+            return result
+
+        self.agent.rpc = disconnect
+        words = 'Tell session two: hello'
+        self.assertIn('uncertain', await self.call.respond('a', words))
+        await asyncio.wait_for(asyncio.gather(self.task, return_exceptions=True), 3)
+        self.assertIsNone(self.channel.writer)
+        self.agent.rpc = original
+        self.task = await self.attach()
+        resumed = Call(self.ledger, self.channel, True, lambda: True)
+        self.assertIn('Duplicate', await resumed.respond('b', words))
+        self.assertIn('example', await resumed.respond('c', 'read session two'))
+        self.assertEqual(self.fixture.sent, ['hello'])
 
     async def test_resume_freezes_numbers_across_restart(self):
         await self.call.respond('a', 'select session two')
