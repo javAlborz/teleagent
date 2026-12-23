@@ -5,12 +5,13 @@ import re
 import secrets
 import sqlite3
 import time
+from pathlib import Path
 
+from behavior import Preferences, change
 from inventory import check, encode
 from owner import plain
 
 WORDS = 'zero one two three four five six seven eight nine ten eleven twelve'.split()
-PAGE = 5
 NUMBER = r'(?:[1-9][0-9]{0,2}|' + '|'.join(WORDS[1:]) + ')'
 UNCERTAIN = 'Delivery is uncertain. Check the original session. Do not retry automatically.'
 
@@ -31,7 +32,15 @@ def command(text):
     send = re.fullmatch(prefix + rf'(?:tell|instruct) session ({NUMBER})[:,]? (.+)', text, re.I)
     if send:
         return 'send', number(send[1]), plain(send[2])
+    proposal = re.fullmatch(prefix + rf'preview (?:phone )?settings from session ({NUMBER})[.?!]?', text, re.I)
+    if proposal:
+        return 'preview', number(proposal[1]), None
+    setting = change(text)
+    if setting is not None:
+        return 'settings', None, setting
     text = text.lower().rstrip('.?!')
+    if text in ('what are my agents doing', 'window status', 'agent overview'):
+        return 'windows', None, 'windows'
     if re.fullmatch(prefix + r'(?:goodbye|good bye|hang up|end (?:the )?call)', text):
         return 'hangup', None, None
     if text in ('more', 'next page', 'continue listing', 'previous page', 'repeat page'):
@@ -62,6 +71,7 @@ def command(text):
 
 class Ledger:
     def __init__(self, path):
+        self.root = None if str(path) == ':memory:' else Path(path).parent
         self.db = sqlite3.connect(path, timeout=1)
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
@@ -128,6 +138,7 @@ class Call:
         self.ledger, self.channel, self.connected = ledger, channel, connected
         self.thread, self.target = ledger.begin(resume)
         self.identity = secrets.token_hex(32)
+        self.preferences = Preferences(ledger.root)
         self.catalog = None
         self.page = None
         self.seen = set()
@@ -152,8 +163,9 @@ class Call:
 
     def present(self, lines, offset=0):
         self.page = lines, offset
-        result = lines[offset:offset + PAGE]
-        if len(lines) > offset + PAGE:
+        size = self.preferences.current.page
+        result = lines[offset:offset + size]
+        if len(lines) > offset + size:
             result = result + ['Say next page for more.']
         return '\n'.join(result)
 
@@ -164,6 +176,13 @@ class Call:
         self.busy = True
         try:
             action, slot, arg = command(text)
+            if action == 'settings':
+                before = self.preferences.current
+                result = self.preferences.respond(arg)
+                if self.preferences.current != before:
+                    self.page = None
+                return result
+            self.preferences.just_saved = False
             if action == 'hangup':
                 self.closed = True
                 return ''
@@ -171,20 +190,23 @@ class Call:
                 if self.page is None:
                     return 'List sessions, groups or windows first.'
                 lines, offset = self.page
-                shift = {'previous page': -PAGE, 'repeat page': 0}.get(arg, PAGE)
+                size = self.preferences.current.page
+                shift = {'previous page': -size, 'repeat page': 0}.get(arg, size)
                 if not 0 <= offset + shift < len(lines):
                     return 'No more pages in that direction.'
                 return self.present(lines, offset + shift)
             if action == 'help':
                 return ('Say list groups, sessions in a group, next page, waiting windows, select session two, '
-                        'read session two, or tell session two followed by a message.')
+                        'read session two, or tell session two followed by a message. '
+                        'Say preview settings for options.')
             if action == 'windows':
                 result = await self.channel.request(self.request(action, item), self.live)
                 filters = {f for f in ('waiting', 'working', 'unread') if f in arg}
                 if 'spinner' in arg:
                     filters.add('working')
-                names = [f"{', '.join(w['groups'])} {w['label']} {w['agent']} {', '.join(w['states'])}"
-                         for w in result['windows'] if not filters or filters.intersection(w['states'])]
+                check(self.live())
+                rows = [w for w in result['windows'] if not filters or filters.intersection(w['states'])]
+                names = self.preferences.current.windows(rows)
                 return self.present(names or ['No matching windows.'])
             rows = await self.lookup()
             check(self.live())
@@ -219,7 +241,10 @@ class Call:
                         name = f"{row['provider']} {row['label']}"
                         groups = ', '.join(row['groups']) or 'no verified group'
                         selected = ' selected' if row['target'] == self.target else ''
-                        lines.append(f'Session {i} {name} in {groups}{selected}')
+                        if self.preferences.current.detail == 'names':
+                            lines.append(f"Session {i} {row['label']}{selected}")
+                        else:
+                            lines.append(f'Session {i} {name} in {groups}{selected}')
                 return self.present(lines or ['No matching sessions.' if action == 'group'
                                               else 'No enrolled sessions available.'])
             if slot is not None:
@@ -228,6 +253,17 @@ class Call:
             else:
                 row = next((r for r in rows if r and r['target'] == self.target), None)
             check(row is not None)
+            if action == 'preview':
+                # Use the same enrolled, live, two-phase read as ordinary history.
+                # Preview must never change the selected recipient.
+                request = self.request('read', item, target=row['target'], index=1)
+                reply = await self.channel.request(request, self.live)
+                check(self.live())
+                before = self.preferences.current
+                result = self.preferences.from_reply(reply)
+                if self.preferences.current != before:
+                    self.page = None
+                return result
             request = self.request(action, item, target=row['target'])
             if action == 'send':
                 request['message'] = arg
