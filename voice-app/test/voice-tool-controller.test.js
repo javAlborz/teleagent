@@ -544,7 +544,8 @@ test('attended resume history excludes unrelated older 608 and 729 answers by de
   const history = await controller.handle('get_voice_history', {});
   assert.equal(history.scope, 'thread');
   assert.match(history.exact_text, /544/);
-  assert.doesNotMatch(JSON.stringify(history), /608|729|What number/);
+  // Whole numbers only. Random call IDs and timestamps can contain the same digits.
+  assert.doesNotMatch(JSON.stringify(history), /\b(?:608|729)\b|What number/);
 });
 
 test('previous-call scope selects one prior call, preserves both speakers, and excludes later or other caller events', async (t) => {
