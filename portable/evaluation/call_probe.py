@@ -21,7 +21,7 @@ from inventory import check
 from owner import Owner, validate_request
 exec(FIXTURE)
 
-WORST = 0.10
+WORST = job.get('worst', 0.10)
 held, log, began = collections.deque(), [], time.monotonic()
 real_recv, real_send = WebSocketClientProtocol.recv, WebSocketClientProtocol.send
 
@@ -48,11 +48,12 @@ async def metered_recv(self):
         if response['status'] == 'failed':
             note('provider failed')
     elif event['type'] == 'response.output_audio_transcript.done':
-        note('spoken', text=event['transcript'])
+        note('spoken', text=event['transcript'], characters=len(event['transcript']))
     elif event['type'] == 'input_audio_buffer.speech_started':
         note('speech started')
     elif event['type'] == 'error':
-        note('provider error', code=str(event['error'].get('code')))
+        note('provider error', code=str(event['error'].get('code')),
+             message=str(event['error'].get('message'))[:200])
     return raw
 
 WebSocketClientProtocol.recv, WebSocketClientProtocol.send = metered_recv, metered_send

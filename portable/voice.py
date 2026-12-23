@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import traceback
 import copy
 import websockets
 
@@ -252,7 +253,8 @@ class Output:
                 if self.item != event['item_id']:
                     self.item, self.played = event['item_id'], 0
                 self.audio.extend(base64.b64decode(event['delta'], validate=True))
-                check(len(self.audio) <= 8000 * 45)
+                # Speech arrives faster than it plays. A call lasts at most ten minutes.
+                check(len(self.audio) <= 8000 * 600)
 
     async def play(self, writer):
         while True:
@@ -333,8 +335,11 @@ async def call(reader, writer):
         print('Voice transport closed', flush=True)
     except TimeoutError:
         print('Voice connection timed out', flush=True)
-    except Exception:
-        print('Voice session error' if admitted else 'Invalid voice handshake', flush=True)
+    except Exception as error:
+        # The code location only. Never the message, which may quote the call.
+        lines = [t.lineno for t in traceback.extract_tb(error.__traceback__) if t.filename == __file__]
+        print(f'Voice session error {type(error).__name__} line {lines[-1]}' if admitted
+              else 'Invalid voice handshake', flush=True)
     finally:
         writer.close()
         if admitted:
