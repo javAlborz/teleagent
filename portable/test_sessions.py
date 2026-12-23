@@ -394,6 +394,46 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fixture.sent, ['count apples.'])
         self.assertFalse(gate.ledger.unlocked())
 
+    async def test_direct_on_disposable_sessions(self):
+        instruction = ('send_instruction', {'session': 'selected', 'message': 'to continue'},
+                       'Tell that one to continue.')
+        prompts, gate = await self.conversations([
+            ('search_sessions', {'query': 'two'}),
+            instruction,
+            ('select_session', {'session': '2'}),
+            instruction,
+            ('list_windows', {'filter': 'waiting'}),
+            instruction,
+            ('settings', {'option': 'names'}),
+            ('settings', {'option': 'keep'}, 'Keep these settings.'),
+        ], [instruction, ('current_session', {}), instruction,
+            ('delivery_status', {}), ('settings', {'option': 'show'})], 'direct')
+        for i in (2, 6, 10):
+            self.assertIn('Which session?', prompts[i])
+        self.assertIn('Accepted', prompts[4])
+        self.assertIn('Saved.', prompts[8])
+        self.assertIn('Session 2', prompts[11])
+        self.assertIn('Duplicate', prompts[12])
+        self.assertIn('Completion unknown', prompts[13])
+        self.assertIn('names only', prompts[14])
+        self.assertEqual(self.fixture.sent, ['to continue.'])
+        self.assertFalse(gate.ledger.unlocked())
+
+    async def test_direct_rejects_mismatched_speech(self):
+        proposal = ('send_instruction', {'session': '2', 'message': 'to run tests'})
+        prompts, _ = await self.conversations([
+            (*proposal, 'Do not tell session two to run tests.'),
+            (*proposal, 'Tell session one to run tests.'),
+            (*proposal, 'Tell session two to run builds.'),
+            (*proposal, 'Tell session two to run tests?'),
+            ('settings', {'option': 'keep'}, 'Discard preview.'),
+            (*proposal, 'Tell session two to run tests.')
+        ], [('delivery_status', {})], 'direct')
+        for i in range(1, 6):
+            self.assertIn('No change', prompts[i])
+        self.assertEqual(self.fixture.sent, ['to run tests.'])
+        self.assertIn('Completion unknown', prompts[8])
+
     async def conversations(self, fresh, resume, mode='commands'):
         doors = {leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}
         (self.root / 'doors').write_text(json.dumps(doors))
@@ -412,8 +452,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             setup = json.loads(await ws.recv())
             check(setup['session']['tools'] == [])
             config = setup['session']['audio']['input']
-            check(('transcription' in config) == (mode != 'tools'))
-            if mode != 'tools':
+            check(('transcription' in config) == (mode in ('commands', 'hybrid')))
+            if mode in ('commands', 'hybrid'):
                 check(config['transcription']['model'] == 'gpt-transcribe')
             await ws.send(json.dumps(dict(type='session.updated')))
             while True:
@@ -423,6 +463,10 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     if response.get('conversation') == 'none':
                         check(response['input'] == [{'type': 'item_reference', 'id': f'turn{turn}'}])
                         name, arguments = requests[turn - 1][:2]
+                        if 'quote' in response['metadata']:
+                            check(mode == 'direct' and response['metadata']['quote'] == f'turn{turn}')
+                            check([tool['name'] for tool in response['tools']] == ['quote_caller'])
+                            name, arguments = 'quote_caller', {'words': requests[turn - 1][2]}
                         call = dict(type='function_call', name=name, status='completed',
                                     arguments=json.dumps(arguments))
                         await ws.send(json.dumps(dict(type='response.done', response=dict(
@@ -443,7 +487,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     turn += 1
                     for event in ('input_audio_buffer.speech_started', 'input_audio_buffer.committed',
                                   'conversation.item.input_audio_transcription.completed'):
-                        if mode == 'tools' and event.endswith('completed'):
+                        if mode in ('tools', 'direct') and event.endswith('completed'):
                             continue
                         request = requests[turn - 1]
                         text = request if mode == 'commands' else request[-1]

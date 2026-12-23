@@ -73,3 +73,48 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
             await output.events(events)
             send.assert_not_awaited()
         self.assertFalse(output.audio)
+
+    async def test_direct_isolated_second_pass(self):
+        def event(item, name, **args):
+            data = result(item)
+            data['response']['output'][0].update(name=name, arguments=json.dumps(args))
+            if name == 'quote_caller':
+                data['response']['metadata'] = {'quote': item}
+            return data
+
+        def commit(item):
+            return dict(type='input_audio_buffer.committed', item_id=item)
+
+        proposal = event('a', 'send_instruction', session='1', message='secret payload')
+        answer = event('a', 'quote_caller', words='Tell session one secret payload')
+        output = voice.Output(None, dict(paired=True, mode='direct'))
+        events = Events(commit('a'), answer, proposal, proposal,
+                        event('b', 'quote_caller', words='wrong'),
+                        dict(type='conversation.item.input_audio_transcription.completed',
+                             item_id='a', transcript='Tell session one secret payload'),
+                        dict(type='input_audio_buffer.speech_started'), answer, commit('b'),
+                        event('b', 'send_instruction', session='2', message='replacement'),
+                        event('b', 'quote_caller', words='Tell session two replacement'))
+        with patch.object(voice, 'send', new_callable=AsyncMock) as send:
+            await output.events(events)
+            send.assert_not_awaited()
+        isolated = events.requests[1]
+        self.assertEqual(isolated['metadata'], {'quote': 'a'})
+        self.assertEqual(isolated['conversation'], 'none')
+        self.assertEqual(isolated['input'], [dict(type='item_reference', id='a')])
+        self.assertNotIn('secret payload', json.dumps(isolated))
+        self.assertIn('overlapping', events.requests[-1]['instructions'])
+
+    def test_strict_quote(self):
+        data = result('a')['response']
+        call = data['output'][0]
+        call['name'] = 'quote_caller'
+        for raw in ('{}', '{"words":""}', '{"words":"a","words":"b"}',
+                    '{"words":"go","session":2}', '{"words":true}'):
+            call['arguments'] = raw
+            with self.assertRaises(ValueError):
+                dialogue.quoted(data)
+        call['arguments'] = '{"words":"go"}'
+        data['status'] = 'cancelled'
+        with self.assertRaises(ValueError):
+            dialogue.quoted(data)

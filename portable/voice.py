@@ -9,7 +9,7 @@ import struct
 import copy
 import websockets
 
-from dialogue import MODELS, EFFORTS, MODES, route, completed
+from dialogue import MODELS, EFFORTS, MODES, route, completed, needs_quote, quote, quoted
 from inventory import check, report, snapshot
 from frames import frame, send, ASK, ANSWER, START
 
@@ -57,6 +57,7 @@ class Output:
         check(self.mode in MODES)
         self.selected = self.start.get('selected') is True
         self.parts = {}
+        self.overlap = False
         self.interrupted = False
         self.serial = 0
         self.render = None
@@ -87,11 +88,24 @@ class Output:
         if not item or item != self.committed or field in self.parts:
             return
         self.parts[field] = value
+        if self.mode == 'direct' and field == 'tool' and value is not None:
+            self.parts['turn'] = len(self.consumed)
+            if needs_quote(value):
+                if self.overlap:
+                    self.committed = None
+                    await self.speak(ws, 'I heard overlapping requests. Please repeat the full instruction.')
+                    return
+                await ws.send(json.dumps(quote(item)))
+                return
+            self.parts['quote'] = None
         if value is not None and self.mode == 'hybrid' and len(self.parts) < 2:
             return
         self.committed = None
         if value is None:
             await self.speak(ws, 'I could not understand that. Please repeat.')
+            return
+        if len(json.dumps(self.parts).encode()) > 24000:
+            await self.speak(ws, 'Please use a shorter request.')
             return
         self.pending = item
         self.interrupted = False
@@ -104,6 +118,7 @@ class Output:
             if kind == 'error':
                 raise ValueError('voice connection failed')
             if kind == 'input_audio_buffer.speech_started':
+                self.overlap = self.committed is not None or self.pending is not None
                 self.speaking = True
                 self.interrupted = True
                 self.serial += 1
@@ -146,8 +161,15 @@ class Output:
                     except (ValueError, KeyError, TypeError, RecursionError):
                         tool = None
                     await self.collect(ws, self.committed, 'tool', tool)
+                elif (self.mode == 'direct' and self.committed and 'tool' in self.parts
+                      and response.get('metadata') == {'quote': self.committed}):
+                    try:
+                        words = quoted(response)
+                    except (ValueError, KeyError, TypeError, RecursionError):
+                        words = None
+                    await self.collect(ws, self.committed, 'quote', words)
                 continue
-            if self.paired and self.mode != 'tools' and kind in (
+            if self.paired and self.mode in ('commands', 'hybrid') and kind in (
                     'conversation.item.input_audio_transcription.completed',
                     'conversation.item.input_audio_transcription.failed'):
                 text = event.get('transcript') if kind.endswith('.completed') else None
@@ -193,7 +215,9 @@ async def realtime(reader, writer, start=None):
                                   open_timeout=8, close_timeout=2, max_queue=16) as ws:
         session = copy.deepcopy(SESSION)
         session['reasoning'] = {'effort': effort}
-        if start and start.get('paired') and start.get('mode') != 'tools':
+        if start and start.get('paired') and start.get('mode') == 'direct':
+            session['audio']['input']['turn_detection']['silence_duration_ms'] = 850
+        if start and start.get('paired') and start.get('mode', 'commands') in ('commands', 'hybrid'):
             session['audio']['input']['transcription'] = {
                 'model': 'gpt-transcribe', 'language': 'en',
                 'prompt': 'Teleagent. Vocabulary: session, sessions, tell, windows, waiting, reply, '

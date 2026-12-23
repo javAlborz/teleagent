@@ -143,14 +143,14 @@ agent host needs outbound TCP 9445. Revoke the binding at the server with
 Dial 7 again to refresh the numbering. A departed target stays unavailable.
 Resume preserves selection, not raw conversation audio. A remote session
 retains its native permissions, including any previously authorized
-unrestricted mode. Only a final, committed caller transcription matching
-the command grammar can dispatch. Recognition mistakes can still cause
+unrestricted mode. Dispatch requires a committed turn and an explicit
+instruction matching the controller grammar. Recognition mistakes can still cause
 unintended input. A native acceptance receipt does not establish completion.
 An ambiguous write is never resubmitted. Check the original session.
 
 The encrypted handset leg and the controller-owned connection must remain
 live through preparation. Voice never receives a reusable broker credential.
-The controller trusts the isolated voice process for the caller transcript.
+The controller trusts the isolated voice process for the caller's words.
 The broker rechecks the enrolled endpoint, fingerprint, turn, resource
 admission and lock. Session names, group names and the explicitly requested
 reply cross the private link and go to the voice provider. The status-only
@@ -333,11 +333,12 @@ On the controller, `PHONE_DIALOGUE` selects the paired call path.
 | Value | Behavior |
 |---|---|
 | `commands` (default) | English `gpt-transcribe` and the established command grammar. Say “delivery status” to check the latest receipt in the thread. |
+| `direct` | Realtime alone. Browse and read in one pass. For an instruction or persistent settings change, check the original audio again in a separate request to the same model. |
 | `tools` (experimental) | Realtime alone interprets the current audio turn. Browse, search, select, read, check receipts and preview settings. Sending and saving are disabled. |
 | `hybrid` (experimental) | Require both a tool and a final transcript for the same turn. Delivery requires the same explicit numbered command and message. A terminal period omitted by the tool is allowed. The transcript supplies the actual message. Persistent settings changes also require matching commands. |
 
 Try “which windows need attention?”, “find sessions for Garden” or “read
-the previous reply from session two” in either experimental mode. Search
+the previous reply from session two” in any tool mode. Search
 keeps the original numbers. For a follow-up use the selected session or
 an explicit number. Each decision sees only this utterance and whether
 a selection exists. Spoken results are generated separately with tools off.
@@ -346,6 +347,23 @@ agent when an outcome matters. Interrupting playback cannot retract an
 instruction already handed to the controller. No mode automatically retries
 or switches models. To revert an experiment restore the default settings
 between calls and restart the affected service.
+
+In `direct`, say “tell session three to run the tests” in one breath.
+You can also say “select session three” and then “tell that one to continue”.
+Only a successful selection or “current session” permits this shorthand on
+the very next turn. After dialing 77, ask “current session” before using
+shorthand. Reading replies, searching and listing windows never enable it.
+Say “keep these settings” to save a preview or “undo saved settings” to
+restore the prior version.
+
+The second request sees only the same audio item and asks for the caller's
+exact words. The controller checks the requested action, recipient and
+payload. The same terminal-period rule as hybrid applies. A mismatch or
+interruption during the check blocks the request. Both readings can make
+the same mistake. Pause between requests, not between the recipient and
+message. Realtime waits for 850 ms of silence in this profile. A correction
+after dispatch cannot undo a send. No additional transcription model is
+configured. The provider still receives audio and returns text arguments.
 
 #### Recovery and release scope
 
