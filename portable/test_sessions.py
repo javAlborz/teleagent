@@ -552,7 +552,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                                 await send(writer, 0x10, bytes(320))
                                 self.assertEqual((await frame(reader))[0], 0x10)
                             await send(writer, 0, b'')
-                        self.assertEqual(await reader.read(), b'')
+                        # Every way a call can end must hang up the caller.
+                        self.assertEqual((await reader.read())[-3:], bytes(3))
                         while voice.busy or gate.active:
                             await asyncio.sleep(.01)
                     finally:

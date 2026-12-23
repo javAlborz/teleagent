@@ -63,6 +63,9 @@ class Gate:
         except Exception:
             pass
         finally:
+            # Asterisk reads a bare close as silence and keeps the caller waiting. Type 0 hangs up.
+            if not writer.is_closing():
+                writer.write(bytes(3))
             writer.close()
 
     async def conversation(self, pbx, handset, call, leg):
@@ -105,7 +108,6 @@ class Gate:
                                                read=query.get('read'))
                     if call.closed:
                         voice.close()
-                        handset.close()
                         return
                     if call.live() and peer is self.channel.writer:
                         result = {'item': query['item'], 'selected': call.target is not None,

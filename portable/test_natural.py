@@ -1,4 +1,5 @@
 """Drafts, spoken agreement and readback. Synthetic peers only, never a provider or agent."""
+import base64
 import json
 import re
 import unittest
@@ -310,6 +311,20 @@ class Speech(unittest.IsolatedAsyncioTestCase):
             asked = gate.await_args.args[2]
             self.assertEqual((asked['quote'], asked['read']), (quote, 'k'))
             self.assertEqual(set(asked), {'item', 'tool', 'turn', 'read', 'quote'})
+
+    async def test_a_long_result_does_not_end_the_call(self):
+        for mode in ('direct', 'natural'):
+            output, ws = voice.Output(None, dict(paired=True, mode=mode)), AsyncMock()
+            output.serial = 1
+
+            async def stream():
+                yield json.dumps(dict(type='response.created', response=dict(id='r', metadata=dict(reader='1'))))
+                for _ in range(180):
+                    yield json.dumps(dict(type='response.output_audio.delta', response_id='r', item_id='i',
+                                          delta=base64.b64encode(bytes(8000)).decode()))
+            ws.__aiter__ = lambda _: stream()
+            await output.events(ws)
+            self.assertEqual(len(output.audio), 8000 * 180)
 
     async def test_outcome_spoken_after_interruption(self):
         output = voice.Output(None, dict(paired=True, mode='natural'))
