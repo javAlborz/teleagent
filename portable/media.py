@@ -101,14 +101,23 @@ class Gate:
                         check(type(query['text']) is str)
                     reply = await call.respond(query['item'], query.get('text'), tool=query.get('tool'),
                                                direct=mode == 'direct', words=query.get('quote'),
-                                               turn=query.get('turn'))
+                                               turn=query.get('turn'), natural=mode == 'natural',
+                                               read=query.get('read'))
                     if call.closed:
                         voice.close()
                         handset.close()
                         return
                     if call.live() and peer is self.channel.writer:
-                        await send(voice, ANSWER, {'item': query['item'], 'selected': call.target is not None,
-                                                  'reply': reply[:5000]})
+                        result = {'item': query['item'], 'selected': call.target is not None,
+                                  'reply': reply[:5000]}
+                        if mode == 'natural':
+                            draft = call.draft
+                            result['outcome'] = call.outcome
+                            if call.dropped:
+                                result['reply'] = 'I dropped the waiting draft. ' + result['reply']
+                            result['draft'] = draft and dict(key=draft.key, session=draft.session,
+                                                             message=draft.message, aloud=draft.aloud())
+                        await send(voice, ANSWER, result)
                 except Exception:
                     if call.live():
                         voice.close()
@@ -124,6 +133,8 @@ class Gate:
                         fields = {'item'}
                         if mode == 'direct':
                             fields.update(('quote', 'turn'))
+                        if mode == 'natural':
+                            fields.update(('quote', 'read', 'turn'))
                         if mode in ('commands', 'hybrid'):
                             fields.add('text')
                         if mode != 'commands':

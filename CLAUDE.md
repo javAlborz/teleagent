@@ -17,6 +17,8 @@ socket, exact enrollment, native process/session identity, host admission,
 durable dispatch intent, duplicate suppression and emergency locks still apply.
 The session keeps its native permissions; Teleagent neither changes them nor
 answers native approval requests. An unrestricted session can act immediately.
+The portable phone's `natural` profile reads an instruction back and waits for a
+spoken yes. That catches recognition mistakes. It is not an approval gate.
 There is no promise to classify free-form instructions into safe versus risky
 actions. Managed phone jobs remain read-only and arbitrary privileged tools
 remain unavailable.

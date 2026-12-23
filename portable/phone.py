@@ -5,9 +5,11 @@ import re
 import secrets
 import sqlite3
 import time
+from difflib import SequenceMatcher
 from pathlib import Path
+from typing import NamedTuple
 
-from dialogue import decode, needs_quote
+from dialogue import REASONS, agreed, decode, needs_quote, redirected
 from behavior import Preferences, change
 from inventory import check, encode
 from owner import plain
@@ -25,6 +27,54 @@ def receipt(state):
 def number(token):
     token = token.lower()
     return int(token) if token.isdigit() else WORDS.index(token)
+
+
+def approves(heard, session):
+    """Whether every word agrees and any session named is the one in the draft."""
+    yes, spoken = agreed(heard)
+    return yes and (spoken is None or bool(re.fullmatch(NUMBER, spoken)) and number(spoken) == session)
+
+
+class Draft(NamedTuple):
+    """One proposed instruction. It lives in this call only and never changes in place."""
+    key: str
+    session: int | None
+    target: str | None
+    label: str | None
+    message: str
+    sent: int
+    expires: float
+
+    def aloud(self):
+        if self.session is None:
+            return 'Which session should get it?'
+        end = '' if self.message[-1] in '.?!' else '.'
+        again = ('You already sent this. ', ' again') if self.sent else ('', '')
+        return (f'{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
+                f'Shall I send it{again[1]}?')
+
+
+def named(name, rows):
+    """Find sessions by a spoken name. The readback always states which one was found."""
+    def flat(text):
+        return re.sub('[^a-z0-9]', '', text.casefold())
+
+    short = re.sub(r'\b(?:the|my|agent|session|project|group|one)\b', ' ', name.casefold())
+    wanted = [w for w in dict.fromkeys([flat(short), flat(name)]) if len(w) > 2 and flat(short)]
+    fields = {}
+    for i, row in enumerate(rows, 1):
+        if row:
+            whole = [row['label'], row['provider'], *row['groups']]
+            parts = [p for field in whole for p in re.split('[^a-zA-Z0-9]+', field) if len(p) > 3]
+            fields[i] = {flat(field) for field in whole + parts}
+    # Prefer an exact name, then a longer or shorter form such as "infra", then a near miss.
+    for test in (lambda a, b: a == b,
+                 lambda a, b: a in b or (len(b) > 3 and a.startswith(b)),
+                 lambda a, b: SequenceMatcher(None, a, b).ratio() >= .8):
+        found = [i for i, names in fields.items() if any(test(w, n) for w in wanted for n in names)]
+        if found:
+            return found
+    return []
 
 
 def digest(value):
@@ -153,8 +203,20 @@ class Ledger:
             check(self.db.execute('UPDATE phone SET target=? WHERE thread=? AND locked=0',
                                   (target, thread)).rowcount == 1)
 
-    def claim(self, thread, request):
-        content = digest([thread, request['target'], request['message']])
+    def earlier(self, thread, target, message):
+        """States of identical instructions already recorded in this thread, oldest first."""
+        states = []
+        while row := self.db.execute('SELECT state FROM delivery WHERE thread=? AND content=?', (
+                thread, self.content(thread, target, message, len(states)))).fetchone():
+            states.append(row[0])
+        return states
+
+    @staticmethod
+    def content(thread, target, message, repeat):
+        return digest([thread, target, message] + ([repeat] if repeat else []))
+
+    def claim(self, thread, request, repeat=0):
+        content = self.content(thread, request['target'], request['message'], repeat)
         with self.db:
             return self.db.execute("""
                 INSERT OR IGNORE INTO delivery
@@ -179,6 +241,9 @@ class Call:
         self.seen = set()
         self.focus = None
         self.last_turn = 0
+        self.draft = None
+        self.dropped = False
+        self.outcome = False
         self.closed = False
         self.busy = False
         self.deadline = time.monotonic() + 600
@@ -206,15 +271,106 @@ class Call:
             result = result + ['Say next page for more.']
         return '\n'.join(result)
 
-    async def respond(self, item, text, *, tool=None, direct=False, words=None, turn=None):
+    async def propose(self, to, message, previous):
+        """Hold an instruction until the caller has heard it and agreed. Nothing is submitted."""
+        message = plain(message.replace('\u2019', "'"))
+        if len(message) > 400:
+            return 'That is too long to read back. Please give it in shorter parts.'
+        rows = await self.lookup()
+        check(self.live())
+        slot, reply = None, None
+        word = to.casefold().removeprefix('session ').strip()
+        if word == 'selected':
+            target = previous.target if previous and previous.target else self.target
+            slot = next((i for i, row in enumerate(rows, 1) if row and row['target'] == target), None)
+        elif re.fullmatch(NUMBER, word):
+            slot = number(word)
+            if slot > len(rows) or rows[slot - 1] is None:
+                slot, reply = None, f'Session {word} is not available. Which session should get it?'
+        elif word != 'unknown':
+            found = named(to, rows)
+            if len(found) == 1:
+                slot = found[0]
+            elif found:
+                names = '. '.join(f"Session {i}, {rows[i - 1]['label']}" for i in found[:5])
+                reply = f'More than one session matches. {names}. Which number?'
+            else:
+                reply = 'I could not find that session. Which number should get it?'
+        row = rows[slot - 1] if slot else None
+        earlier = self.ledger.earlier(self.thread, row['target'], message) if row else []
+        if 'outcome_unknown' in earlier:
+            return f'Session {slot} may already have that. ' + UNCERTAIN
+        self.draft = Draft(secrets.token_hex(8), slot, row and row['target'], row and row['label'],
+                           message, len(earlier), time.monotonic() + 90)
+        return reply or self.draft.aloud()
+
+    async def natural(self, action, slot, arg, read, words):
+        """Answer with (reply, None) or hand one agreed draft to the ordinary dispatch path."""
+        draft, self.draft = self.draft, None
+        self.dropped = False
+        if draft and time.monotonic() > draft.expires:
+            draft = None
+            if action in ('confirm', 'repeat', 'cancel'):
+                return 'That draft expired and was not sent. Please say it again.', None
+        if draft and draft.session is None and action == 'select':
+            # "Session three" answers "which session?" however the model labels it.
+            action, arg = 'recipient', str(slot)
+        if draft and draft.session and action in ('confirm', 'cancel'):
+            # "No, session four" corrects the recipient. The new draft is always read back.
+            other = redirected(arg)
+            if other and re.fullmatch(NUMBER, other) and number(other) != draft.session:
+                action, arg = 'recipient', str(number(other))
+        if action == 'recipient':
+            return (await self.propose(arg, draft.message, draft) if draft
+                    else 'Nothing is waiting to be sent.'), None
+        if (draft and action == 'instruct' and arg['message'] == draft.message and agreed(arg['heard'])[0]
+                and arg['to'] in ('selected', str(draft.session))):
+            action, arg = 'confirm', arg['heard']
+        if action == 'instruct':
+            return await self.propose(arg['to'], arg['message'], draft), None
+        if action == 'cancel':
+            return 'Dropped. Nothing was sent.' if draft else 'Nothing is waiting.', None
+        if action in ('confirm', 'repeat', 'clarify') and draft:
+            self.draft = draft._replace(expires=time.monotonic() + 90)
+            if action == 'clarify' and arg == 'several':
+                return REASONS[arg], None
+            if action == 'clarify':
+                heard = draft.session and read == draft.key
+                return ('Say yes to send it, no to drop it, or tell me what to change.' if heard
+                        else draft.aloud()), None
+            yes = action == 'confirm' and approves(arg, draft.session)
+            if action == 'confirm' and draft.session and not yes:
+                return 'Say yes to send it, no to drop it, or tell me what to change.', None
+            if yes and draft.session and not (type(words) is str and approves(words, draft.session)):
+                # The second listen, which never saw the draft, did not hear the same agreement.
+                return 'I am not sure I heard a yes. Say yes to send it or no to drop it.', None
+            # Agreement counts only for the draft that was read out completely and exactly.
+            if not yes or draft.session is None or read != draft.key:
+                return draft.aloud(), None
+            self.draft = None
+            return None, draft
+        if action in ('confirm', 'repeat'):
+            return 'Nothing is waiting to be sent.', None
+        if action == 'clarify':
+            return REASONS[arg], None
+        if draft and action in ('list', 'groups', 'group', 'search', 'page', 'current'):
+            # Looking up a recipient keeps the wording. A new key makes a later yes read it again.
+            self.draft = draft._replace(key=secrets.token_hex(8))
+        self.dropped = draft is not None and self.draft is None
+        return None, None
+
+    async def respond(self, item, text, *, tool=None, direct=False, words=None, turn=None,
+                      natural=False, read=None):
         check(self.live() and not self.busy and re.fullmatch('[a-zA-Z0-9_-]{1,128}', item))
         check(item not in self.seen and len(self.seen) < 200)
         self.seen.add(item)
         self.busy = True
         focused = self.focus is not None and self.focus == self.target
         self.focus = None
+        agreement, claimed = None, False
+        self.outcome = False
         try:
-            if direct:
+            if direct or natural:
                 check(tool is not None and text is None)
                 check(type(turn) is int and self.last_turn < turn <= 200)
                 focused = focused and turn == self.last_turn + 1
@@ -223,8 +379,15 @@ class Call:
                 action, slot, arg = command(text)
             else:
                 check(type(tool) is dict and set(tool) == {'name', 'arguments'})
-                action, slot, arg = decode(tool['name'], tool['arguments'])
-                if direct:
+                action, slot, arg = decode(tool['name'], tool['arguments'], natural)
+                if natural:
+                    reply, agreement = await self.natural(action, slot, arg, read, words)
+                    if reply is not None:
+                        return reply
+                    if agreement:
+                        self.outcome = True
+                        action, slot, arg = 'send', agreement.session, agreement.message
+                elif direct:
                     if needs_quote(tool):
                         if action == 'send' and slot is None and not focused:
                             return 'Which session? Select a session by number first.'
@@ -339,6 +502,7 @@ class Call:
             else:
                 row = next((r for r in rows if r and r['target'] == self.target), None)
             check(row is not None)
+            check(not natural or action != 'send' or (agreement and row['target'] == agreement.target))
             if action == 'preview':
                 # Use the same enrolled, live, two-phase read as ordinary history.
                 # Preview must never change the selected recipient.
@@ -353,8 +517,9 @@ class Call:
             request = self.request(action, item, target=row['target'])
             if action == 'send':
                 request['message'] = arg
-                if not self.ledger.claim(self.thread, request):
+                if not self.ledger.claim(self.thread, request, agreement.sent if agreement else 0):
                     return 'Duplicate or locked. No new instruction submitted.'
+                claimed = True
             elif action == 'read':
                 request['index'] = arg
             try:
@@ -378,9 +543,11 @@ class Call:
             if action == 'read':
                 return ('Clipped reply. ' if reply['clipped'] else 'Reply. ') + reply['text']
             if action == 'send':
-                return receipt(state)
+                return f'Sent to session {slot}. ' + receipt(state) if natural else receipt(state)
             return 'Selected ' + row['label']
         except Exception:
+            if agreement:
+                return UNCERTAIN if claimed else 'That session is no longer available. Nothing was sent.'
             return 'Session unavailable. Ask for the current list.'
         finally:
             self.busy = False
