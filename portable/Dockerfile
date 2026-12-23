@@ -41,6 +41,6 @@ ENTRYPOINT ["python3","-B","/opt/voice.py"]
 
 FROM python AS controller
 RUN rm -rf /var/lib/apt/lists/* /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable
-COPY controller.py inventory.py frames.py phone.py media.py relay.py owner.py /opt/
+COPY controller.py inventory.py frames.py phone.py behavior.py media.py relay.py owner.py /opt/
 USER 20103:20103
 ENTRYPOINT ["python3","-B","/opt/controller.py"]

@@ -215,7 +215,7 @@ release still requires separate network, device and host acceptance.
 ### Navigating an enrolled phone
 
 Say “list groups” for counts, then “sessions in Garden” for a specific
-group. Lists use five results per page. Say “next page”, “previous page”
+group. Lists default to five results per page. Say “next page”, “previous page”
 or “repeat page”. Group filters keep the original session numbers.
 Select by number first. “Next session” and “previous session” then move
 through the full numbered list, skipping sessions that have left.
@@ -226,3 +226,112 @@ A TCP readiness check does not reserve the voice slot. The controller
 logs duration, request count, whether this was a resume and whether a
 selection exists. These fields contain no session labels or speech.
 An ended call does not establish that the handset heard a response.
+
+### Live presentation settings
+
+This feature requires a controller built with [behavior.py](behavior.py).
+A source checkout does not upgrade a running phone. After that controller
+has passed release review and is installed, presentation changes take
+effect on the next list in the same paired call. No restart is needed.
+The status-only phone has no settings commands.
+
+Try the following dialogue on a paired test phone.
+
+| Say | What changes |
+| --- | --- |
+| “What are my agents doing?” | List picker windows. This view cannot select a session. |
+| “Put waiting windows first” | Preview waiting, working, then unread windows. A window appears only once. |
+| “Names only” | Shorten window and session lists. Enrolled sessions keep their numbers. |
+| “Three per page” | Show up to three items at a time. The range is one through five. |
+| “List windows” | Hear the combined preview. |
+| “Phone settings” | Hear the effective settings and whether they are a preview. |
+| “Keep these settings” | Save on this phone across fresh calls and resumes. |
+| “Undo saved settings” | Restore the previous saved settings once. |
+
+“Working first”, “unread first”, “original window order” and “full details”
+also work. Say “discard preview” to drop the draft or “preview default
+settings” to try the defaults. “Undo that change” discards a draft or
+undoes a recent settings save. It never cancels agent work. Changing a
+list format clears its cached pages. List again to start at the beginning.
+Hanging up drops unsaved changes, including when you dial 77 next.
+
+Settings never change enrollment, target numbers, selection, history,
+instruction text, duplicate detection or extension 9. A window can be
+visible without any enrolled session. In names-only mode, use full details
+to disambiguate similar names before addressing a session.
+
+#### Try an agent proposal during the same call
+
+Use an explicitly authorized disposable coding session for a test. Give
+the agent the [profile instructions](profiles/README.md) in advance.
+Check the current enrolled session number and label. In this example the
+test agent is session two.
+
+1. Say “Tell session two, draft a phone profile with waiting windows first,
+   just names and three items per page.” This sends a real instruction
+   using the existing native permissions. Never repeat an uncertain send.
+2. Once the agent has replied, say “Preview settings from session two.”
+   This reads its latest assistant reply once. The request keeps the
+   current selection and never submits a new instruction.
+3. Listen to the proposed settings. An older valid reply might still be
+   the latest one. A preview cannot establish that the agent finished.
+4. Say “List windows” and “Next page.” Save or discard the draft.
+
+Only a complete three-field JSON reply is accepted. Explanations, code
+fences, extra keys and clipped messages are refused. The preview path
+never speaks the agent's raw reply or interprets it as a phone command.
+An invalid proposal leaves the current draft unchanged.
+
+#### Rehearse an agent proposal
+
+An agent can prepare a profile in a review branch. Its entire interface
+is a JSON object with three fields. No text templates, executable code,
+addresses or new command names are accepted. Test it from the portable
+directory without opening a socket or reading live data.
+
+```bash
+python3 -B behavior.py check < profiles/brief.json
+python3 -B preview.py profiles/brief.json <<'DEMO'
+List windows
+Preview proposed settings
+List windows
+Next page
+Keep these settings
+Undo saved settings
+List windows
+DEMO
+```
+
+The example uses invented windows and a temporary ledger. All changes
+disappear when the example exits. The profile format accepts
+`first` of `original`, `waiting`, `working` or `unread`, `detail` of
+`full` or `names` and an integer `page` from 1 to 5.
+
+An authorized operator may pipe a reviewed profile to
+`python3 -B /opt/behavior.py propose` on standard input inside the current
+controller container as its normal user. This stages a proposal without
+activating it. Say “preview proposed settings” during the call. Replacing
+the proposal later cannot alter an existing preview. Approval saves
+exactly the draft you have tried.
+
+Run `python3 -B /opt/behavior.py export` in the same container to obtain
+only the active three-field profile for Git review. Check the exported
+JSON again outside the container before committing. Do not copy the
+state directory or give the controller Git, shell or deployment access.
+Saving on a call is local. Git publication remains an operator decision.
+
+#### Recovery and release scope
+
+The controller keeps one saved revision and one rollback in a private
+atomic file on the state volume. The staged proposal has a separate file.
+Neither belongs to the phone ledger or its backups. After loss of the
+state volume, stage a reviewed export and preview it again. A corrupt
+settings file falls back to default presentation and blocks overwrite.
+If a save is unconfirmed, check settings on a fresh call before retrying.
+
+Changes outside the three fields require application review and a new
+verified image. Validate the portable tests, paired synthetic calls,
+image identities, compatibility and rollback before an idle cutover.
+Keep one controller per ledger. Never overwrite running code, replace a
+live ledger with an older snapshot, or treat a profile as permission to
+deploy. Identity, dispatch, locks and signing remain independently gated.

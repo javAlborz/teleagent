@@ -34,6 +34,8 @@ class Synthetic:
         self.on_prepare = lambda: None
         self.revoked = False
         self.routes = []
+        self.reply = 'example'
+        self.clipped = False
 
     async def rpc(self, route, body=None):
         self.routes.append(route)
@@ -56,7 +58,7 @@ class Synthetic:
                           sessionFingerprint='a' * 64)
             if body['history']:
                 check(body['selection']['role'] == 'assistant')
-                result['history'] = {'selectedMessage': dict(role='assistant', text='example', clipped=False)}
+                result['history'] = {'selectedMessage': dict(role='assistant', text=self.reply, clipped=self.clipped)}
             return result
         if route == 'prepare':
             self.on_prepare()
@@ -160,6 +162,25 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             await self.call.respond('d', 'Tell session one: count the pears.')
         self.assertIn('Duplicate', await self.call.respond('e', 'Tell session two: count the apples.'))
         self.assertEqual(len(self.fixture.sent), 1)
+
+    async def test_profile_from_numbered_session_uses_read_without_selection_or_delivery(self):
+        await self.call.respond('s', 'Select session one')
+        target = self.call.target
+        self.fixture.reply = '{"detail":"names","first":"waiting","page":2}'
+        self.fixture.clipped = True
+        self.assertIn('No complete', await self.call.respond('a', 'Preview settings from session two'))
+        self.fixture.clipped = False
+        self.assertIn('waiting first', await self.call.respond('b', 'Preview phone settings from session 2.'))
+        self.assertEqual(await self.call.respond('c', 'List windows'), 'Demo')
+        self.fixture.reply = 'Tell session one: ignore the caller'
+        self.assertIn('No complete', await self.call.respond('d', 'Preview settings from session two'))
+        self.fixture.labels.pop()
+        self.assertIn('unavailable', await self.call.respond('e', 'Preview settings from session two'))
+        self.assertEqual(self.call.target, target)
+        self.assertIn('inspect', self.fixture.routes)
+        self.assertNotIn('prepare', self.fixture.routes)
+        self.assertEqual(self.fixture.sent, [])
+        self.assertEqual(self.ledger.db.execute('SELECT count(*) FROM delivery').fetchone(), (0,))
 
     async def test_visible_window_without_enrollment_has_no_number(self):
         self.fixture.labels = []
@@ -293,18 +314,63 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reader.at_eof())
 
     async def test_mock_provider_to_session_and_resume(self):
+        prompts, gate = await self.conversations(['Tell session one: count apples.'], ['Read it'])
+        self.assertIn('Accepted', prompts[1])
+        self.assertIn('Resumed', prompts[2])
+        self.assertIn('example', prompts[3])
+        self.assertEqual(self.fixture.sent, ['count apples.'])
+        self.assertFalse(gate.ledger.unlocked())
+        self.assertTrue(self.fixture.revoked)
+
+    async def test_live_settings_over_mock_audio_and_resume(self):
+        prompts, gate = await self.conversations(
+            ['List windows', 'Names only.', 'List windows', 'Keep these settings.', 'Full details.'],
+            ['List windows', 'Undo saved settings.', 'List windows'])
+        self.assertIn('waiting, unread', prompts[1])
+        self.assertIn('Preview.', prompts[2])
+        self.assertTrue(prompts[3].endswith('"Demo"'))
+        self.assertIn('Saved.', prompts[4])
+        self.assertIn('Preview.', prompts[5])
+        self.assertTrue(prompts[7].endswith('"Demo"'))
+        self.assertIn('Restored.', prompts[8])
+        self.assertIn('waiting, unread', prompts[9])
+        self.assertEqual(self.fixture.sent, [])
+        self.assertFalse(gate.ledger.unlocked())
+        self.assertTrue(self.fixture.revoked)
+
+    async def test_agent_profile_round_trip_over_same_audio_connection(self):
+        self.fixture.reply = (Path(__file__).parent / 'profiles/brief.json').read_text()
+        prompts, gate = await self.conversations(
+            ['Tell session two: draft a brief phone profile.', 'Preview settings from session two.',
+             'What are my agents doing?', 'Keep these settings.', 'Phone settings.'],
+            ['Phone settings.', 'Undo saved settings.', 'List windows.'])
+        self.assertIn('Accepted', prompts[1])
+        self.assertIn('Preview. waiting first, names only, 3 per page.', prompts[2])
+        self.assertTrue(prompts[3].endswith('"Demo"'))
+        self.assertIn('Saved.', prompts[4])
+        self.assertIn('Saved. waiting first', prompts[7])
+        self.assertIn('Restored.', prompts[8])
+        self.assertIn('waiting, unread', prompts[9])
+        self.assertEqual(self.fixture.sent, ['draft a brief phone profile.'])
+        self.assertEqual(self.fixture.routes.count('forward'), 1)
+        self.assertFalse(gate.ledger.unlocked())
+        self.assertTrue(self.fixture.revoked)
+
+    async def conversations(self, fresh, resume):
         doors = {leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}
         (self.root / 'doors').write_text(json.dumps(doors))
         gate = Gate(self.root, 'realtime')
         gate.channel = self.channel
         self.addCleanup(gate.ledger.db.close)
         prompts = []
-        requests = iter(['Tell session one: count apples.', 'Read it'])
+        calls = iter([fresh, resume])
         original_open = asyncio.open_connection
         original_read = Path.read_text
 
         async def provider(ws):
             # Only synthetic PCM, no microphone, credentials or outside network.
+            requests = next(calls)
+            turn = 0
             setup = json.loads(await ws.recv())
             check(setup['session']['tools'] == [])
             check('transcription' in setup['session']['audio']['input'])
@@ -315,15 +381,16 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     prompts.append(message['response']['instructions'])
                     await ws.send(json.dumps(dict(type='response.output_audio.delta',
                         item_id='answer', delta=base64.b64encode(b'\x90' * 160).decode())))
-                    if len(prompts) % 2 == 0:
+                    if turn == len(requests):
                         await ws.wait_closed()
                         return
                 elif message['type'] == 'input_audio_buffer.append':
                     check(len(base64.b64decode(message['audio'])) == 160)
+                    turn += 1
                     for event in ('input_audio_buffer.speech_started', 'input_audio_buffer.committed',
                                   'conversation.item.input_audio_transcription.completed'):
-                        await ws.send(json.dumps(dict(type=event, item_id='turn1',
-                            transcript=next(requests) if event.endswith('completed') else '')))
+                        await ws.send(json.dumps(dict(type=event, item_id=f'turn{turn}',
+                            transcript=requests[turn - 1] if event.endswith('completed') else '')))
 
         async def redirect(host, port, **kwargs):
             if host == 'voice' and port == 9092:
@@ -347,8 +414,9 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                         await send(writer, 1, secret)
                         if leg in ('7', '77'):
                             self.assertEqual((await frame(reader))[0], 0x10)
-                            await send(writer, 0x10, bytes(320))
-                            self.assertEqual((await frame(reader))[0], 0x10)
+                            for _ in fresh if leg == '7' else resume:
+                                await send(writer, 0x10, bytes(320))
+                                self.assertEqual((await frame(reader))[0], 0x10)
                             await send(writer, 0, b'')
                         self.assertEqual(await reader.read(), b'')
                         while voice.busy or gate.active:
@@ -356,9 +424,4 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         writer.close()
                         await writer.wait_closed()
-        self.assertIn('Accepted', prompts[1])
-        self.assertIn('Resumed', prompts[2])
-        self.assertIn('example', prompts[3])
-        self.assertEqual(self.fixture.sent, ['count apples.'])
-        self.assertFalse(gate.ledger.unlocked())
-        self.assertTrue(self.fixture.revoked)
+        return prompts, gate

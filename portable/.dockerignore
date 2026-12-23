@@ -4,6 +4,7 @@
 !controller.py
 !voice.py
 !phone.py
+!behavior.py
 !media.py
 !owner.py
 !relay.py
