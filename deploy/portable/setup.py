@@ -15,7 +15,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
 PHONE = PROJECT/'portable'
-BUNDLE = '2bf3db29da0e190a31858d88f47545bab2ae63a8a73229f9385358b7cc810b69'
+BUNDLE = 'a7b6c3e4fc2e446fca9978dc62c4236d0edc743757a976b6a24a2dbbb782b2de'
 STATE = Path('/var/lib/teleagent-portable-lab')
 STATUS = ['teleagent','controller.py','bridge.py','inventory.py','discover.py','device.py']
 RELAY = ['relay.py','owner.py','inventory.py','teleagent-session-relay.service']
