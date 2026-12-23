@@ -320,6 +320,33 @@ JSON again outside the container before committing. Do not copy the
 state directory or give the controller Git, shell or deployment access.
 Saving on a call is local. Git publication remains an operator decision.
 
+#### Realtime profiles
+
+The voice service defaults to `PHONE_MODEL=gpt-realtime-2.1` and
+`PHONE_REASONING=low`. The alternative model is `gpt-realtime-2.1-mini`.
+The other effort values are `medium` and `high`. Test with synthetic speech
+before switching. Unknown values fail closed. These environment settings
+belong to the operator and are fixed for the call.
+
+On the controller, `PHONE_DIALOGUE` selects the paired call path.
+
+| Value | Behavior |
+|---|---|
+| `commands` (default) | English `gpt-transcribe` and the established command grammar. Say “delivery status” to check the latest receipt in the thread. |
+| `tools` (experimental) | Realtime alone interprets the current audio turn. Browse, search, select, read, check receipts and preview settings. Sending and saving are disabled. |
+| `hybrid` (experimental) | Require both a tool and a final transcript for the same turn. Delivery requires the same explicit numbered command and message. A terminal period omitted by the tool is allowed. The transcript supplies the actual message. Persistent settings changes also require matching commands. |
+
+Try “which windows need attention?”, “find sessions for Garden” or “read
+the previous reply from session two” in either experimental mode. Search
+keeps the original numbers. For a follow-up use the selected session or
+an explicit number. Each decision sees only this utterance and whether
+a selection exists. Spoken results are generated separately with tools off.
+Speech recognition and spoken summaries can be wrong. Check the original
+agent when an outcome matters. Interrupting playback cannot retract an
+instruction already handed to the controller. No mode automatically retries
+or switches models. To revert an experiment restore the default settings
+between calls and restart the affected service.
+
 #### Recovery and release scope
 
 The controller keeps one saved revision and one rollback in a private

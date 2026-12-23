@@ -1,10 +1,12 @@
 """PBX-side call gate. A voice connection cannot create a call or pick its leg."""
 import asyncio
 import json
+import os
 import secrets
 import uuid
 import time
 
+from dialogue import MODES
 from inventory import check
 from frames import ASK, ANSWER, START, frame, send
 from phone import Call, Ledger
@@ -74,7 +76,9 @@ class Gate:
             # The PBX's route capability never leaves the gate.
             await send(voice, 1, bytes.fromhex(call.identity[:32]))
             if self.mode == 'realtime':
-                await send(voice, START, {'paired': paired, 'resume': leg == '77',
+                mode = os.environ.get('PHONE_DIALOGUE', 'commands')
+                check(mode in MODES)
+                await send(voice, START, {'paired': paired, 'mode': mode, 'resume': leg == '77',
                                           'selected': call.target is not None})
 
             async def incoming():
@@ -91,13 +95,18 @@ class Gate:
             async def answer(query):
                 try:
                     check(paired and peer is self.channel.writer)
-                    reply = await call.respond(query['item'], query['text'])
+                    if mode != 'commands':
+                        check(type(query['tool']) is dict)
+                    if mode != 'tools':
+                        check(type(query['text']) is str)
+                    reply = await call.respond(query['item'], query.get('text'), tool=query.get('tool'))
                     if call.closed:
                         voice.close()
                         handset.close()
                         return
                     if call.live() and peer is self.channel.writer:
-                        await send(voice, ANSWER, {'item': query['item'], 'reply': reply[:5000]})
+                        await send(voice, ANSWER, {'item': query['item'], 'selected': call.target is not None,
+                                                  'reply': reply[:5000]})
                 except Exception:
                     if call.live():
                         voice.close()
@@ -110,7 +119,12 @@ class Gate:
                     if kind == ASK:
                         check(paired and not pending)
                         query = json.loads(data)
-                        check(set(query) == {'item', 'text'})
+                        fields = {'item'}
+                        if mode != 'tools':
+                            fields.add('text')
+                        if mode != 'commands':
+                            fields.add('tool')
+                        check(set(query) == fields)
                         work = asyncio.create_task(answer(query))
                         pending.add(work)
                         work.add_done_callback(pending.discard)

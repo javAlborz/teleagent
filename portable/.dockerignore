@@ -3,6 +3,7 @@
 !inventory.py
 !controller.py
 !voice.py
+!dialogue.py
 !phone.py
 !behavior.py
 !media.py
