@@ -7,7 +7,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from dialogue import decode
+from dialogue import decode, needs_quote
 from behavior import Preferences, change
 from inventory import check, encode
 from owner import plain
@@ -75,6 +75,33 @@ def command(text):
     if re.search(r'\b(?:groups?|sessions?|agents?|list)\b', text):
         return 'list', None, None
     return 'help', None, None
+
+
+def direct_match(proposal, words, focused):
+    """Compare two readings of this turn without using the model to resolve identities."""
+    action, slot, arg = proposal
+    words = plain(words)
+    if words.endswith('?') or re.search(
+            r'\b(?:actually|scratch that|correction|i meant|make that|never mind)\b', words, re.I):
+        return None
+    if action == 'settings':
+        return proposal if command(words) == proposal else None
+    if slot is None:
+        if not focused:
+            return None
+        match = re.fullmatch(r'(?:please[, ]+)?(?:tell|instruct) '
+                             r'(?:it|that one|the selected session)[:,]? (.+)', words, re.I)
+        if not match:
+            return None
+        message = plain(match[1])
+    else:
+        parsed, number, message = command(words)
+        if parsed != 'send' or number != slot:
+            return None
+    if (message not in (arg, arg + '.') or
+            re.search(r'\b(?:tell|instruct) (?:session|it|that one)\b', message, re.I)):
+        return None
+    return action, slot, message
 
 
 class Ledger:
@@ -150,6 +177,8 @@ class Call:
         self.catalog = None
         self.page = None
         self.seen = set()
+        self.focus = None
+        self.last_turn = 0
         self.closed = False
         self.busy = False
         self.deadline = time.monotonic() + 600
@@ -177,19 +206,35 @@ class Call:
             result = result + ['Say next page for more.']
         return '\n'.join(result)
 
-    async def respond(self, item, text, *, tool=None):
+    async def respond(self, item, text, *, tool=None, direct=False, words=None, turn=None):
         check(self.live() and not self.busy and re.fullmatch('[a-zA-Z0-9_-]{1,128}', item))
         check(item not in self.seen and len(self.seen) < 200)
         self.seen.add(item)
         self.busy = True
+        focused = self.focus is not None and self.focus == self.target
+        self.focus = None
         try:
+            if direct:
+                check(tool is not None and text is None)
+                check(type(turn) is int and self.last_turn < turn <= 200)
+                focused = focused and turn == self.last_turn + 1
+                self.last_turn = turn
             if tool is None:
                 action, slot, arg = command(text)
             else:
                 check(type(tool) is dict and set(tool) == {'name', 'arguments'})
                 action, slot, arg = decode(tool['name'], tool['arguments'])
-                # A model cannot authorize a dispatch or persist a preference.
-                if action == 'send' or (action == 'settings' and arg in ('keep', 'undo', 'rollback')):
+                if direct:
+                    if needs_quote(tool):
+                        if action == 'send' and slot is None and not focused:
+                            return 'Which session? Select a session by number first.'
+                        match = direct_match((action, slot, arg), words, focused) if words else None
+                        if not match:
+                            return 'Request unclear. No change made. Please repeat the complete request.'
+                        action, slot, arg = match
+                    else:
+                        check(words is None)
+                elif needs_quote(tool):
                     if text is None:
                         return 'This mode only supports browsing and previews.'
                     parsed = command(text)
@@ -246,6 +291,7 @@ class Call:
             if action == 'current':
                 for i, row in enumerate(rows, 1):
                     if row and row['target'] == self.target:
+                        self.focus = self.target
                         return f"Session {i} {row['provider']} {row['label']}."
                 return 'No available session selected.'
             if action == 'step':
@@ -327,6 +373,8 @@ class Call:
                 return UNCERTAIN if action == 'send' else 'Selection or reply unavailable.'
             self.ledger.select(self.thread, row['target'])
             self.target = row['target']
+            if action == 'select':
+                self.focus = self.target
             if action == 'read':
                 return ('Clipped reply. ' if reply['clipped'] else 'Reply. ') + reply['text']
             if action == 'send':

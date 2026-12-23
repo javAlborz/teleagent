@@ -97,9 +97,11 @@ class Gate:
                     check(paired and peer is self.channel.writer)
                     if mode != 'commands':
                         check(type(query['tool']) is dict)
-                    if mode != 'tools':
+                    if mode in ('commands', 'hybrid'):
                         check(type(query['text']) is str)
-                    reply = await call.respond(query['item'], query.get('text'), tool=query.get('tool'))
+                    reply = await call.respond(query['item'], query.get('text'), tool=query.get('tool'),
+                                               direct=mode == 'direct', words=query.get('quote'),
+                                               turn=query.get('turn'))
                     if call.closed:
                         voice.close()
                         handset.close()
@@ -120,7 +122,9 @@ class Gate:
                         check(paired and not pending)
                         query = json.loads(data)
                         fields = {'item'}
-                        if mode != 'tools':
+                        if mode == 'direct':
+                            fields.update(('quote', 'turn'))
+                        if mode in ('commands', 'hybrid'):
                             fields.add('text')
                         if mode != 'commands':
                             fields.add('tool')
