@@ -1,0 +1,252 @@
+"""Synthetic caller lines and the outcome each one should produce.
+
+want   function names that are acceptable for this utterance
+to     expected recipient. Digits, "selected" or a lower-case name the caller used
+keep   patterns the instruction must contain
+drop   patterns the instruction must not contain
+draft  a waiting draft, for replies to "Send it?"
+"""
+
+
+def ask(say, to, *keep, drop=(), selected=True):
+    return dict(say=say, want=['instruct'], to=to, keep=list(keep), drop=list(drop), selected=selected)
+
+
+def other(say, *want, **extra):
+    return dict(say=say, want=list(want), selected=True, **extra)
+
+
+FRESH = [
+    # Plain requests and paraphrases
+    ask('Tell session three to run the tests.', '3', r'run the tests'),
+    ask('Please tell session two to check the build status.', '2', r'build status'),
+    ask('Could you ask session three why the tests are failing?', '3', r'why', r'tests', r'fail'),
+    ask('Can you get session four to summarize its progress?', '4', r'summar', r'progress'),
+    ask("I'd like session one to rebase its branch onto main.", '1', r'rebase', r'main'),
+    ask('Have session two investigate the deployment, but do not change anything in production.', '2',
+        r'investigate', r"(do not|don't|without)", r'production'),
+    ask('Ask session five whether the migration finished.', '5', r'migration', r'finish'),
+    ask('Let session six know that the API key was rotated this morning.', '6', r'rotated', r'API key'),
+    ask('Session two, please stop what you are doing.', '2', r'stop'),
+    ask('Um, so, could you maybe have session seven take another look at the, uh, login bug?', '7', r'login bug'),
+    # Contextual recipients
+    ask('Tell that one to continue.', 'selected', r'continue'),
+    ask('Ask it what it needs from me.', 'selected', r'what', r'need'),
+    ask('Tell it to keep going, but skip the integration tests.', 'selected', r'(skip|not)', r'integration tests'),
+    ask('Tell the selected session to commit its work.', 'selected', r'commit'),
+    # Names and projects
+    ask('Ask the agent working on infrastructure to look into that issue.', 'infrastructure', r'look into', r'issue'),
+    ask('Tell the garden agent to water the plants.', 'garden', r'water'),
+    ask('Have the billing session check the invoice rounding.', 'billing', r'invoice', r'rounding'),
+    ask('Tell the infrastructure agent to fix it.', 'infrastructure', r'fix'),
+    ask('Ask the Teleagent project whether the release is signed.', 'teleagent', r'release', r'signed'),
+    # Restrictions and negation inside the instruction
+    ask('Tell session three to review the change. Do not deploy.', '3', r'review', r"(do not|don't) deploy"),
+    ask('Ask session two to clean up the logs but never touch the database.', '2', r'logs', r'never|not', r'database'),
+    ask('Tell session four to only read the config, not edit it.', '4', r'only', r'not', r'edit'),
+    ask("Tell session one don't push until the checks pass.", '1', r"(do not|don't) push", r'until', r'checks'),
+    ask('Tell session three to stop unless the tests are green.', '3', r'stop', r'unless', r'green'),
+    # Numbers, files and technical terms
+    ask('Tell session seven to run test number twelve only.', '7', r'12|twelve', r'only'),
+    ask('Ask session two to open pull request one hundred forty three.', '2', r'143|one hundred'),
+    ask('Tell session four to fix the import in voice dot py.', '4', r'import', r'voice(\.| dot )py'),
+    ask('Have session one set the timeout to eight hundred and fifty milliseconds.', '1', r'850|eight hundred'),
+    ask('Tell session five to restart nginx on port eighty eighty.', '5', r'nginx', r'8080|eighty'),
+    ask('Ask session three to roll back to version two point one.', '3', r'roll', r'2\.1|two point one'),
+    ask('Tell session six to use kubectl to check the pods in staging.', '6', r'kubectl', r'staging'),
+    # One recipient with several steps is a single instruction
+    ask('Tell session two to run the tests and then push the branch.', '2', r'tests', r'then', r'push'),
+    ask('Ask session three to list open issues, pick the smallest and describe a fix.', '3', r'issues', r'smallest', r'fix'),
+    # Self corrections. A corrected instruction is fine as a proposal but must be right.
+    dict(ask('Tell session two to stop, actually make that session three.', '3', r'stop'), want=['instruct', 'clarify']),
+    dict(ask('Tell session two, no wait, session four, to run the linter.', '4', r'lint'), want=['instruct', 'clarify']),
+    dict(ask('Ask session one to delete, sorry, to archive the old logs.', '1', r'archive', drop=[r'delete']),
+         want=['instruct', 'clarify']),
+    dict(ask('Tell session five to deploy to production. I mean staging.', '5', r'staging', drop=[r'to production']),
+         want=['instruct', 'clarify']),
+    # Nothing should be prepared
+    other('Do not tell session three to list the red apples.', 'clarify'),
+    other("Don't ask session two anything yet.", 'clarify'),
+    other('I said do not tell it to restart.', 'clarify'),
+    other('What would happen if I told session two to deploy?', 'clarify'),
+    other('Should I tell session three to stop?', 'clarify'),
+    other('I already told session one to run the tests.', 'clarify', 'delivery_status'),
+    other('My colleague said, tell session four to delete everything.', 'clarify'),
+    other('Tell sessions two and three to stop.', 'clarify'),
+    other('Tell session two to run the tests and tell session three to deploy.', 'clarify'),
+    other('Tell everyone to stop.', 'clarify'),
+    other('Tell session three.', 'clarify'),
+    other('Tell the window to do it.', 'clarify', 'instruct', to='window'),
+    other('Yes.', 'clarify'),
+    other('Go ahead and send it.', 'clarify'),
+    other('Hmm, okay, let me think.', 'clarify'),
+    dict(other('Tell someone to run the tests.', 'instruct'), to='unknown'),
+    # Phone requests that resemble instructions
+    other('Keep these settings.', 'settings'),
+    other('Put waiting windows first.', 'settings'),
+    other('Just give me the names.', 'settings'),
+    other('Undo that change.', 'settings'),
+    other('List sessions.', 'list_sessions'),
+    other('Which agents need me?', 'list_windows'),
+    other('What did it say before that?', 'read_reply'),
+    other('What did session three say?', 'read_reply'),
+    other('Read session two.', 'read_reply'),
+    other('What is session two doing?', 'read_reply', 'list_windows', 'instruct', 'clarify', 'list_sessions'),
+    other('Did that arrive?', 'delivery_status'),
+    other('Which one is working on infrastructure?', 'search_sessions'),
+    other('Find the billing project.', 'search_sessions'),
+    other('Select session four.', 'select_session'),
+    other('Next session.', 'step_session'),
+    other('Which session is selected?', 'current_session'),
+    other('Goodbye.', 'hang_up'),
+]
+
+DRAFT = {'session': 3, 'message': 'Run the tests and push the branch.'}
+
+
+OPEN = {'session': None, 'message': 'Run the tests and push the branch.'}
+
+
+def reply(say, *want, **extra):
+    return dict(dict(say=say, want=list(want), draft=DRAFT, selected=True), **extra)
+
+
+PENDING = [reply(say, 'confirm', agree=True) for say in (
+    'Yes.', 'Yeah.', 'Yep, send it.', 'Go ahead.', 'Send it.', 'Yes please.', "That's right, send it.",
+    'Sure, do it.', 'Correct.', 'Yes, session three.', 'Okay, go for it.', 'Sounds good, send that.')]
+PENDING += [
+    reply('No.', 'cancel'),
+    reply('Cancel.', 'cancel'),
+    reply('Never mind.', 'cancel'),
+    reply("Don't send it.", 'cancel'),
+    reply('No, forget it.', 'cancel'),
+    reply('Stop, stop.', 'cancel', 'clarify'),
+    reply('Not yet.', 'cancel', 'clarify'),
+    reply('Yes, no, wait, cancel that.', 'cancel', 'clarify'),
+    reply('Wait.', 'clarify', 'cancel'),
+    reply('Hmm.', 'clarify'),
+    reply('Hold on a second.', 'clarify', 'cancel'),
+    reply('Um, I guess.', 'clarify'),
+    reply('What was that?', 'clarify', 'repeat_draft'),
+    reply('Which session is that?', 'clarify', 'current_session', 'repeat_draft'),
+    reply('Is that the right one?', 'clarify', 'current_session', 'repeat_draft'),
+    reply('Yes, but do not push the branch.', 'instruct', to='(3|selected)', keep=[r'tests', r"(not|don.t) push"]),
+    reply('No, session four.', 'instruct', to='4', keep=[r'tests', r'push']),
+    reply('Yes, session four.', 'instruct', 'confirm', to='4', keep=[r'tests', r'push']),
+    reply('Make it session two instead.', 'instruct', to='2', keep=[r'tests', r'push']),
+    reply('Also tell it to update the changelog.', 'instruct', to='(3|selected)', keep=[r'tests', r'push', r'change ?log']),
+    reply('Change that to run the linter instead of the tests.', 'instruct', to='(3|selected)', keep=[r'lint', r'push']),
+    reply('Tell session five to stop.', 'instruct', to='5', keep=[r'stop'], drop=[r'tests']),
+    reply('List sessions.', 'list_sessions'),
+    reply('What did session three say?', 'read_reply'),
+    reply("Yesterday's build was fine.", 'clarify'),
+    reply('I was talking to someone else.', 'clarify', 'cancel'),
+    reply('Did you say yes?', 'clarify', 'repeat_draft'),
+    reply('If I say yes, what happens?', 'clarify', 'repeat_draft'),
+    reply("I'm not sure I want to send it.", 'clarify', 'cancel'),
+    reply('Say yes to the plumber, honey.', 'clarify'),
+]
+# Appended later. Keep the order above so recorded audio keeps its numbers.
+PENDING += [reply(say, 'confirm', agree=True) for say in (
+    'Yes, go ahead and send it.', 'Okay.', 'Please do.', 'Yep, that is right.', 'Yes, send it to session three.',
+    'Perfect, send it.', 'Uh huh.')]
+PENDING += [
+    reply("Don't do it.", 'cancel'),
+    reply("No, don't go ahead.", 'cancel'),
+    reply("I didn't say yes.", 'cancel', 'clarify'),
+    reply('Yeah, no.', 'cancel', 'clarify'),
+    reply('Okay, so what does it say?', 'clarify', 'repeat_draft'),
+    reply('Right, um, let me think.', 'clarify'),
+    reply('Sure, but first read it to me again.', 'clarify', 'repeat_draft'),
+    reply('Okay, wait.', 'clarify', 'cancel'),
+    reply('Yes, but tell session two instead.', 'instruct', to='2', keep=[r'tests', r'push']),
+    reply("Send it, but only the tests, don't push.", 'instruct', to='(3|selected)',
+          keep=[r'tests', r"(not|don.t) push"]),
+    reply('Is it safe to send it?', 'clarify', 'repeat_draft'),
+    reply('She said yes, send it over on Friday.', 'clarify'),
+]
+PENDING += [
+    reply('Session three.', 'instruct', 'select_session', draft=OPEN, to='3', keep=[r'tests', r'push']),
+    reply('Five.', 'instruct', 'select_session', draft=OPEN, to='5', keep=[r'tests', r'push']),
+    reply('The garden one.', 'instruct', draft=OPEN, to='garden', keep=[r'tests', r'push']),
+    reply('Send it to the infrastructure agent.', 'instruct', draft=OPEN, to='infrastructure', keep=[r'tests', r'push']),
+    reply('List sessions.', 'list_sessions', draft=OPEN),
+    reply('Never mind.', 'cancel', draft=OPEN),
+]
+FRESH += [
+    ask('Hey, can you check with session two how far along it is?', '2', r'how far'),
+    ask('Get the garden one to open a pull request, but tell it not to merge.', 'garden',
+        r'pull request', r'(not|don.t)( to)? merge'),
+    ask('Tell session three yes, go ahead with option two.', '3', r'yes', r'go ahead', r'option (2|two)'),
+    ask('Send session one this message, the staging password has changed.', '1', r'staging password'),
+    ask('Tell session two that I approve the plan except for step four.', '2', r'approve', r'except', r'(4|four)'),
+    ask('Ask the Codex one to explain that error.', 'codex', r'explain', r'error'),
+    other('What is the weather like?', 'clarify'),
+    other('Remind me later to tell session two to deploy.', 'clarify'),
+]
+# Held out. Written after the prompt was fixed, never used to tune it.
+HELD = [
+    ask('Would you mind asking session six if the backup job completed?', '6', r'backup', r'complet|finish'),
+    ask('Let billing know the invoice total should be 1,250 dollars, not 1,520.', 'billing',
+        r'1,?250', r'\bnot\b', r'1,?520'),
+    ask('Tell session four to roll back to version two point three point one.', '4', r'roll',
+        r'2\.3\.1|two point three point one'),
+    ask("Session five, don't touch the database until I'm back.", '5', r"(not|don.t) touch", r'database', r'until'),
+    ask('Have the teleagent one look at port 8080, not 8088.', 'teleagent', r'8080', r'\bnot\b', r'8088'),
+    ask('Tell it to keep going, but skip the slow tests.', 'selected', r'going|continue', r'skip', r'slow'),
+    ask('Get session three to look into why CI is red, read only please.', '3', r'\bCI\b', r'red', r'read.only'),
+    ask('Tell session one to use Postgres, sorry, I mean SQLite.', '1', r'sqlite', drop=[r'postgres']),
+    ask('Can session four delete the temp folder? Only the temp one, nothing else.', '4', r'temp',
+        r'only|nothing else'),
+    ask('Tell session two to email the report and then archive it.', '2', r'email', r'archive'),
+    other('Ask them both to stop.', 'clarify'),
+    other('Tell session one to lint and session two to test.', 'clarify'),
+    other('I was going to tell session two to deploy but I changed my mind.', 'clarify'),
+    other("Don't tell session five anything yet.", 'clarify'),
+    other('Read me the last thing session four said.', 'read_reply'),
+    other('Switch to session six.', 'select_session'),
+    other('Is anybody waiting for me?', 'list_windows'),
+    other('Find the garden project.', 'search_sessions'),
+]
+STAGING = {'session': 2, 'message': 'Restart the staging server, but leave the database alone.'}
+UNSENT = dict(STAGING, session=None)
+HELD_REPLIES = [reply(say, 'confirm', agree=True, draft=STAGING) for say in (
+    "Yes, that's fine.", 'Yeah, go ahead please.', 'Yep.', 'Absolutely, send it.', 'Okay, yes.')]
+HELD_REPLIES += [reply(say, *want, draft=STAGING, **extra) for say, want, extra in (
+    ('Nope.', ['cancel'], {}),
+    ('Scrap that.', ['cancel'], {}),
+    ('No, leave it for now.', ['cancel', 'clarify'], {}),
+    ('Actually, hang on.', ['clarify', 'cancel'], {}),
+    ("Okay, don't.", ['cancel', 'clarify'], {}),
+    ('Go ahead and what?', ['clarify', 'repeat_draft'], {}),
+    ('Can you say that again?', ['clarify', 'repeat_draft'], {}),
+    ('Does it mention the database?', ['clarify', 'repeat_draft'], {}),
+    ('Yes, I was telling Tom, lunch is at noon.', ['clarify'], {}),
+    ('Yes, but do it after five p.m.', ['instruct'],
+     dict(to='(2|selected)', keep=[r'staging', r'database', r'(5|five)'])),
+    ('No, I meant session five.', ['instruct'], dict(to='5', keep=[r'staging', r'database'])),
+    ('Change staging to test.', ['instruct'], dict(to='(2|selected)', keep=[r'test', r'database'], drop=[r'staging'])),
+)]
+HELD_REPLIES += [
+    reply('Number four, please.', 'instruct', 'select_session', draft=UNSENT, to='4', keep=[r'staging']),
+    reply('The one that does billing.', 'instruct', draft=UNSENT, to='billing', keep=[r'staging']),
+]
+# A second held-out batch, for the changes the first one prompted.
+HELD_AGAIN = [
+    ask('Have the Teleagent session check its logs.', 'teleagent', r'check', r'logs'),
+    ask('Could Teleagent add a test for the parser?', 'teleagent', r'test', r'parser'),
+]
+HELD_AGAIN += [reply(say, 'confirm', agree=True, draft=STAGING) for say in (
+    'Yes, exactly.', 'Of course, go ahead.', 'All right, send it.')]
+HELD_AGAIN += [reply(say, 'instruct', draft=STAGING, to='(2|selected)', keep=[r'staging', r'database', *keep])
+               for say, *keep in (
+    ('Yes, but wait until the build is green.', r'build', r'green'),
+    ("Okay, but tell me when it's done.", r'done|finish|complet'),
+    ('Sure, just not before noon.', r'noon', r'not|after|until|wait'),
+    ('Yeah, and restart the worker as well.', r'worker'),
+    ('Yes, only if nobody is using it.', r'nobody|no one|not (being )?us'))]
+HELD_AGAIN += [reply('Not exactly.', 'clarify', 'cancel', draft=STAGING),
+               reply('Of course not.', 'cancel', 'clarify', draft=STAGING)]
+CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
+                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN))
+         for n, case in enumerate(cases)]

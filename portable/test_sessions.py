@@ -434,6 +434,31 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fixture.sent, ['to run tests.'])
         self.assertIn('Completion unknown', prompts[8])
 
+    async def test_natural_call_resume_and_lock(self):
+        def ask(to, message):
+            return 'instruct', {'heard': 'Tell them.', 'to': to, 'message': message}
+        yes = ('reply_to_draft', {'heard': 'Yes.', 'answer': 'yes'})
+        prompts, gate = await self.conversations([
+            ask('two', 'Review it. Do not deploy.'),
+            ('recipient', {'to': '1'}),
+            yes,
+            ask('selected', 'Run the tests.'),
+            ('read_reply', {'session': '2', 'which': 'last'}),
+        ], [yes, ask('selected', 'Stop.'), yes, ('delivery_status', {})], 'natural')
+        self.assertIn('exactly as written', prompts[1])
+        self.assertIn('To session 2, Test two: Review it. Do not deploy. Shall I send it?', prompts[1])
+        self.assertIn('To session 1, Test one: Review it. Do not deploy. Shall I send it?', prompts[2])
+        self.assertIn('Sent to session 1. Accepted', prompts[3])
+        self.assertIn('To session 1, Test one: Run the tests.', prompts[4])
+        self.assertIn('I dropped the waiting draft.', prompts[5])
+        self.assertNotIn('exactly as written', prompts[5])
+        self.assertIn('Nothing is waiting', prompts[7])
+        self.assertIn('To session 2, Test two: Stop.', prompts[8])
+        self.assertIn('Completion unknown', prompts[10])
+        self.assertEqual(self.fixture.sent, ['Review it. Do not deploy.', 'Stop.'])
+        self.assertFalse(gate.ledger.unlocked())
+        self.assertTrue(self.fixture.revoked)
+
     async def conversations(self, fresh, resume, mode='commands'):
         doors = {leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}
         (self.root / 'doors').write_text(json.dumps(doors))
@@ -479,6 +504,12 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     await ws.send(json.dumps(dict(type='response.output_audio.delta',
                         response_id=str(turn),
                         item_id='answer', delta=base64.b64encode(b'\x90' * 160).decode())))
+                    if mode == 'natural':
+                        spoken = json.loads(response['instructions'].rsplit('\n', 1)[1])
+                        await ws.send(json.dumps(dict(type='response.output_audio_transcript.done',
+                                                      response_id=str(turn), transcript=spoken)))
+                        await ws.send(json.dumps(dict(type='response.done', response=dict(
+                            id=str(turn), metadata=response['metadata'], output=[], status='completed'))))
                     if turn == len(requests):
                         await ws.wait_closed()
                         return
@@ -487,7 +518,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     turn += 1
                     for event in ('input_audio_buffer.speech_started', 'input_audio_buffer.committed',
                                   'conversation.item.input_audio_transcription.completed'):
-                        if mode in ('tools', 'direct') and event.endswith('completed'):
+                        if mode in ('tools', 'direct', 'natural') and event.endswith('completed'):
                             continue
                         request = requests[turn - 1]
                         text = request if mode == 'commands' else request[-1]

@@ -334,6 +334,7 @@ On the controller, `PHONE_DIALOGUE` selects the paired call path.
 |---|---|
 | `commands` (default) | English `gpt-transcribe` and the established command grammar. Say “delivery status” to check the latest receipt in the thread. |
 | `direct` | Realtime alone. Browse and read in one pass. For an instruction or persistent settings change, check the original audio again in a separate request to the same model. |
+| `natural` | Realtime alone, in one pass. Ask in your own words. The phone reads the recipient and message back and sends after a spoken yes. |
 | `tools` (experimental) | Realtime alone interprets the current audio turn. Browse, search, select, read, check receipts and preview settings. Sending and saving are disabled. |
 | `hybrid` (experimental) | Require both a tool and a final transcript for the same turn. Delivery requires the same explicit numbered command and message. A terminal period omitted by the tool is allowed. The transcript supplies the actual message. Persistent settings changes also require matching commands. |
 
@@ -364,6 +365,36 @@ the same mistake. Pause between requests, not between the recipient and
 message. Realtime waits for 850 ms of silence in this profile. A correction
 after dispatch cannot undo a send. No additional transcription model is
 configured. The provider still receives audio and returns text arguments.
+
+#### Natural instructions
+
+With `natural`, address an agent the way you would a colleague.
+
+| Say | What happens |
+|---|---|
+| “Could you ask session three why the tests are failing?” | “To session 3, billing-api: Why are the tests failing? Shall I send it?” |
+| “Yes”, “yep, send it” or “go ahead” | Sends that draft once. |
+| “No, session four” | Keeps the message and reads the new recipient. |
+| “Yes, but don't push” or “also update the docs” | Changes the message and reads it again. |
+| “Ask the infrastructure one to look into it” | Finds the session by name. Asks which one if several match. |
+| “Cancel” | Drops the draft. |
+
+Browsing, reading, settings and receipts take one pass and no confirmation.
+The controller resolves the recipient from its own numbered list. It holds
+one draft for the current call. A yes counts only when both of these hold.
+
+- The provider's transcript of the readback matches the draft and all but
+  its last moment was played without interruption.
+- Every word the caller said is an agreement. A bare “send it” is refused
+  because “don't send it” sounds the same when its first syllable is lost.
+
+A new request, hangup, lock or 90 idle seconds discards the draft. Looking
+up a session keeps the wording and requires another readback. The usual
+session identity, activity, lock and duplicate checks run after the yes.
+You can repeat an instruction whose earlier receipt is known. An uncertain
+one is never offered again. This question catches mishearing. It is not an
+approval and does not change what the agent may do. Strong noise can still
+turn another short word into a yes. To go back, set `direct` between calls.
 
 #### Recovery and release scope
 
