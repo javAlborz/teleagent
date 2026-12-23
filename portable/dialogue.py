@@ -144,7 +144,7 @@ ANSWERS = {
 # A bare "send it" is not enough. "Don't send it" sounds the same when its start is lost.
 YES = ('yes|yeah|yep|yup|sure|okay|ok|correct|right|absolutely|definitely|perfect|please do|go ahead|'
        'go for it|sounds good|looks good|exactly|of course|alright|all right|(?:that is|thats) (?:right|correct|fine|good)|uh huh|mm hmm|mhm')
-MORE = 'please|thanks|thank you|and|just|now|(?:send|do) (?:it|that)|(?:to )?session (?P<number>[a-z0-9]+)'
+MORE = 'please|thanks|thank you|and|just|now|uh|um|(?:send|do) (?:it|that)|(?:to )?session (?P<number>[a-z0-9]+)'
 
 
 def agreed(heard):
@@ -156,6 +156,12 @@ def agreed(heard):
     if not match or not re.search(rf'\b(?:{YES})\b', text):
         return False, None
     return True, match['number']
+
+
+def agreeing(tool):
+    """Whether a decoded natural function would send the waiting draft."""
+    action, _, arg = decode(tool['name'], tool['arguments'], True)
+    return action == 'confirm' or (action == 'instruct' and agreed(arg['heard'])[0])
 
 
 def redirected(heard):

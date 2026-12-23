@@ -334,7 +334,7 @@ On the controller, `PHONE_DIALOGUE` selects the paired call path.
 |---|---|
 | `commands` (default) | English `gpt-transcribe` and the established command grammar. Say “delivery status” to check the latest receipt in the thread. |
 | `direct` | Realtime alone. Browse and read in one pass. For an instruction or persistent settings change, check the original audio again in a separate request to the same model. |
-| `natural` | Realtime alone, in one pass. Ask in your own words. The phone reads the recipient and message back and sends after a spoken yes. |
+| `natural` | Realtime alone. Ask in your own words. The phone reads the recipient and message back and sends after a spoken yes. |
 | `tools` (experimental) | Realtime alone interprets the current audio turn. Browse, search, select, read, check receipts and preview settings. Sending and saving are disabled. |
 | `hybrid` (experimental) | Require both a tool and a final transcript for the same turn. Delivery requires the same explicit numbered command and message. A terminal period omitted by the tool is allowed. The transcript supplies the actual message. Persistent settings changes also require matching commands. |
 
@@ -381,20 +381,24 @@ With `natural`, address an agent the way you would a colleague.
 
 Browsing, reading, settings and receipts take one pass and no confirmation.
 The controller resolves the recipient from its own numbered list. It holds
-one draft for the current call. A yes counts only when both of these hold.
+one draft for the current call. A yes counts only when all of these hold.
 
 - The provider's transcript of the readback matches the draft and all but
   its last moment was played without interruption.
 - Every word the caller said is an agreement. A bare “send it” is refused
   because “don't send it” sounds the same when its first syllable is lost.
+- A second request hears the same agreement. It runs at the same time and
+  gets only the audio, not the draft or the question. Asked a yes or no
+  question, the model alone sometimes reports a yes for a hiss or a clipped
+  “wait”.
 
 A new request, hangup, lock or 90 idle seconds discards the draft. Looking
 up a session keeps the wording and requires another readback. The usual
 session identity, activity, lock and duplicate checks run after the yes.
 You can repeat an instruction whose earlier receipt is known. An uncertain
 one is never offered again. This question catches mishearing. It is not an
-approval and does not change what the agent may do. Strong noise can still
-turn another short word into a yes. To go back, set `direct` between calls.
+approval and does not change what the agent may do. Mishearing remains
+possible, so check the receipt. To go back, set `direct` between calls.
 
 #### Recovery and release scope
 

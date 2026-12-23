@@ -134,7 +134,7 @@ class Gate:
                         if mode == 'direct':
                             fields.update(('quote', 'turn'))
                         if mode == 'natural':
-                            fields.update(('read', 'turn'))
+                            fields.update(('quote', 'read', 'turn'))
                         if mode in ('commands', 'hybrid'):
                             fields.add('text')
                         if mode != 'commands':

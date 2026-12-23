@@ -29,6 +29,12 @@ def number(token):
     return int(token) if token.isdigit() else WORDS.index(token)
 
 
+def approves(heard, session):
+    """Whether every word agrees and any session named is the one in the draft."""
+    yes, spoken = agreed(heard)
+    return yes and (spoken is None or bool(re.fullmatch(NUMBER, spoken)) and number(spoken) == session)
+
+
 class Draft(NamedTuple):
     """One proposed instruction. It lives in this call only and never changes in place."""
     key: str
@@ -298,7 +304,7 @@ class Call:
                            message, len(earlier), time.monotonic() + 90)
         return reply or self.draft.aloud()
 
-    async def natural(self, action, slot, arg, read):
+    async def natural(self, action, slot, arg, read, words):
         """Answer with (reply, None) or hand one agreed draft to the ordinary dispatch path."""
         draft, self.draft = self.draft, None
         self.dropped = False
@@ -332,11 +338,12 @@ class Call:
                 heard = draft.session and read == draft.key
                 return ('Say yes to send it, no to drop it, or tell me what to change.' if heard
                         else draft.aloud()), None
-            yes, spoken = agreed(arg) if action == 'confirm' else (False, None)
-            if spoken and (not re.fullmatch(NUMBER, spoken) or number(spoken) != draft.session):
-                yes = False
+            yes = action == 'confirm' and approves(arg, draft.session)
             if action == 'confirm' and draft.session and not yes:
                 return 'Say yes to send it, no to drop it, or tell me what to change.', None
+            if yes and draft.session and not (type(words) is str and approves(words, draft.session)):
+                # The second listen, which never saw the draft, did not hear the same agreement.
+                return 'I am not sure I heard a yes. Say yes to send it or no to drop it.', None
             # Agreement counts only for the draft that was read out completely and exactly.
             if not yes or draft.session is None or read != draft.key:
                 return draft.aloud(), None
@@ -374,7 +381,7 @@ class Call:
                 check(type(tool) is dict and set(tool) == {'name', 'arguments'})
                 action, slot, arg = decode(tool['name'], tool['arguments'], natural)
                 if natural:
-                    reply, agreement = await self.natural(action, slot, arg, read)
+                    reply, agreement = await self.natural(action, slot, arg, read, words)
                     if reply is not None:
                         return reply
                     if agreement:

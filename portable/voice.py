@@ -9,7 +9,8 @@ import struct
 import copy
 import websockets
 
-from dialogue import MODELS, EFFORTS, MODES, route, completed, needs_quote, quote, quoted, tokens
+from dialogue import (MODELS, EFFORTS, MODES, agreeing, route, completed, needs_quote,
+                      quote, quoted, tokens)
 from inventory import check, report, snapshot
 from frames import frame, send, ASK, ANSWER, START
 
@@ -123,8 +124,21 @@ class Output:
                 await ws.send(json.dumps(quote(item)))
                 return
             self.parts['quote'] = None
-        if self.mode == 'natural' and value is not None:
-            self.parts.update(turn=len(self.consumed), read=self.read)
+        if self.mode == 'natural':
+            tool = self.parts.get('tool')
+            if field == 'quote' and 'tool' not in self.parts:
+                return
+            if tool is not None and agreeing(tool):
+                # Asked "shall I send it?", the model can hear a yes in near silence. The other
+                # request heard the same audio without the draft or the question. Wait for it.
+                if self.draft and self.draft['session'] and 'quote' not in self.parts:
+                    return
+            else:
+                self.parts['quote'] = None
+            value = tool
+            if value is not None:
+                self.parts.setdefault('quote', None)
+                self.parts.update(turn=len(self.consumed), read=self.read)
         if value is not None and self.mode == 'hybrid' and len(self.parts) < 2:
             return
         self.committed = None
@@ -179,6 +193,8 @@ class Output:
                     if self.committed:
                         draft = self.draft and {k: self.draft[k] for k in ('session', 'message')}
                         await ws.send(json.dumps(route(item, self.selected, True, draft)))
+                        if draft and draft['session']:
+                            await ws.send(json.dumps(quote(item)))
                     else:
                         # Too late to add to the request in progress. Let its result be heard.
                         self.interrupted = False
@@ -200,8 +216,8 @@ class Output:
                     except (ValueError, KeyError, TypeError, RecursionError):
                         tool = None
                     await self.collect(ws, self.committed, 'tool', tool)
-                elif (self.mode == 'direct' and self.committed and 'tool' in self.parts
-                      and response.get('metadata') == {'quote': self.committed}):
+                elif (self.committed and response.get('metadata') == {'quote': self.committed}
+                      and (self.mode == 'natural' or self.mode == 'direct' and 'tool' in self.parts)):
                     try:
                         words = quoted(response)
                     except (ValueError, KeyError, TypeError, RecursionError):

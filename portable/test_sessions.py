@@ -489,9 +489,10 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                         check(response['input'] == [{'type': 'item_reference', 'id': f'turn{turn}'}])
                         name, arguments = requests[turn - 1][:2]
                         if 'quote' in response['metadata']:
-                            check(mode == 'direct' and response['metadata']['quote'] == f'turn{turn}')
+                            check(mode in ('direct', 'natural') and response['metadata']['quote'] == f'turn{turn}')
                             check([tool['name'] for tool in response['tools']] == ['quote_caller'])
-                            name, arguments = 'quote_caller', {'words': requests[turn - 1][2]}
+                            name, arguments = 'quote_caller', {'words': requests[turn - 1][2] if mode == 'direct'
+                                                                else arguments.get('heard', 'Other words.')}
                         call = dict(type='function_call', name=name, status='completed',
                                     arguments=json.dumps(arguments))
                         await ws.send(json.dumps(dict(type='response.done', response=dict(
