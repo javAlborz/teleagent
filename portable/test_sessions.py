@@ -356,7 +356,45 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gate.ledger.unlocked())
         self.assertTrue(self.fixture.revoked)
 
-    async def conversations(self, fresh, resume):
+    async def test_single_model(self):
+        prompts, gate = await self.conversations([
+            ('search_sessions', {'query': 'two'}),
+            ('select_session', {'session': '2'}),
+            ('send_instruction', {'session': '2', 'message': 'test'}),
+            ('settings', {'option': 'names'}),
+            ('settings', {'option': 'keep'}),
+        ], [('read_reply', {'session': 'selected', 'which': 'last'}),
+            ('delivery_status', {})], 'tools')
+        self.assertIn('Session 2', prompts[1])
+        self.assertNotIn('Session 1', prompts[1])
+        self.assertIn('Selected', prompts[2])
+        for i in (3, 5):
+            self.assertIn('only supports browsing', prompts[i])
+        self.assertIn('Preview.', prompts[4])
+        self.assertIn('Resumed', prompts[6])
+        self.assertIn('example', prompts[7])
+        self.assertIn('No instruction', prompts[8])
+        self.assertEqual(self.fixture.sent, [])
+        self.assertFalse(gate.ledger.unlocked())
+
+    async def test_hybrid(self):
+        send_tool = ('send_instruction', {'session': '2', 'message': 'count apples'})
+        prompts, gate = await self.conversations([
+            (*send_tool, 'Do not tell session two count apples.'),
+            (*send_tool, 'Tell session one count apples.'),
+            (*send_tool, 'Tell session two count pears.'),
+            (*send_tool, 'Tell session two count apples.'),
+        ], [('delivery_status', {}, 'Is it done?'),
+            (*send_tool, 'Tell session two count apples.')], 'hybrid')
+        for i in range(1, 4):
+            self.assertIn('No change', prompts[i])
+        for i in (4, 6):
+            self.assertIn('Completion unknown', prompts[i])
+        self.assertIn('Duplicate', prompts[7])
+        self.assertEqual(self.fixture.sent, ['count apples.'])
+        self.assertFalse(gate.ledger.unlocked())
+
+    async def conversations(self, fresh, resume, mode='commands'):
         doors = {leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}
         (self.root / 'doors').write_text(json.dumps(doors))
         gate = Gate(self.root, 'realtime')
@@ -373,13 +411,29 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             turn = 0
             setup = json.loads(await ws.recv())
             check(setup['session']['tools'] == [])
-            check('transcription' in setup['session']['audio']['input'])
+            config = setup['session']['audio']['input']
+            check(('transcription' in config) == (mode != 'tools'))
+            if mode != 'tools':
+                check(config['transcription']['model'] == 'gpt-transcribe')
             await ws.send(json.dumps(dict(type='session.updated')))
             while True:
                 message = json.loads(await ws.recv())
                 if message['type'] == 'response.create':
+                    response = message['response']
+                    if response.get('conversation') == 'none':
+                        check(response['input'] == [{'type': 'item_reference', 'id': f'turn{turn}'}])
+                        name, arguments = requests[turn - 1][:2]
+                        call = dict(type='function_call', name=name, status='completed',
+                                    arguments=json.dumps(arguments))
+                        await ws.send(json.dumps(dict(type='response.done', response=dict(
+                            metadata=response['metadata'], output=[call], status='completed'))))
+                        continue
+                    check(response['input'] == [] and response['tool_choice'] == 'none')
+                    await ws.send(json.dumps(dict(type='response.created', response=dict(
+                        id=str(turn), metadata=response['metadata']))))
                     prompts.append(message['response']['instructions'])
                     await ws.send(json.dumps(dict(type='response.output_audio.delta',
+                        response_id=str(turn),
                         item_id='answer', delta=base64.b64encode(b'\x90' * 160).decode())))
                     if turn == len(requests):
                         await ws.wait_closed()
@@ -389,8 +443,12 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     turn += 1
                     for event in ('input_audio_buffer.speech_started', 'input_audio_buffer.committed',
                                   'conversation.item.input_audio_transcription.completed'):
+                        if mode == 'tools' and event.endswith('completed'):
+                            continue
+                        request = requests[turn - 1]
+                        text = request if mode == 'commands' else request[-1]
                         await ws.send(json.dumps(dict(type=event, item_id=f'turn{turn}',
-                            transcript=requests[turn - 1] if event.endswith('completed') else '')))
+                            transcript=text if event.endswith('completed') else '')))
 
         async def redirect(host, port, **kwargs):
             if host == 'voice' and port == 9092:
@@ -405,7 +463,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.start_server(voice.call, '127.0.0.1', 0) as audio, \
                 await asyncio.start_server(gate.client, '127.0.0.1', 0) as pbx:
             url = 'ws://127.0.0.1:' + str(remote.sockets[0].getsockname()[1])
-            with patch.dict(voice.os.environ, MODE='realtime'), patch.object(voice, 'URL', url), \
+            with patch.dict(voice.os.environ, MODE='realtime', PHONE_DIALOGUE=mode), patch.object(voice, 'URL', url), \
                     patch.object(Path, 'read_text', private_read), patch.object(asyncio, 'open_connection', redirect):
                 for leg in ('unknown', '7', '77', '9'):
                     reader, writer = await original_open('127.0.0.1', pbx.sockets[0].getsockname()[1])

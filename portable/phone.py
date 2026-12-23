@@ -7,6 +7,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from dialogue import decode
 from behavior import Preferences, change
 from inventory import check, encode
 from owner import plain
@@ -14,6 +15,11 @@ from owner import plain
 WORDS = 'zero one two three four five six seven eight nine ten eleven twelve'.split()
 NUMBER = r'(?:[1-9][0-9]{0,2}|' + '|'.join(WORDS[1:]) + ')'
 UNCERTAIN = 'Delivery is uncertain. Check the original session. Do not retry automatically.'
+
+
+def receipt(state):
+    return {'accepted': 'Accepted by the agent. Completion unknown.',
+            'submitted_unconfirmed': 'Submitted. Acceptance and completion unconfirmed.'}.get(state, UNCERTAIN)
 
 
 def number(token):
@@ -43,6 +49,8 @@ def command(text):
         return 'windows', None, 'windows'
     if re.fullmatch(prefix + r'(?:goodbye|good bye|hang up|end (?:the )?call)', text):
         return 'hangup', None, None
+    if text in ('delivery status', 'last instruction status'):
+        return 'delivery', None, None
     if text in ('more', 'next page', 'continue listing', 'previous page', 'repeat page'):
         return 'page', None, text
     if re.fullmatch(prefix + r'(?:(?:list|show|what are) (?:my |the )?)?groups', text):
@@ -169,13 +177,38 @@ class Call:
             result = result + ['Say next page for more.']
         return '\n'.join(result)
 
-    async def respond(self, item, text):
+    async def respond(self, item, text, *, tool=None):
         check(self.live() and not self.busy and re.fullmatch('[a-zA-Z0-9_-]{1,128}', item))
         check(item not in self.seen and len(self.seen) < 200)
         self.seen.add(item)
         self.busy = True
         try:
-            action, slot, arg = command(text)
+            if tool is None:
+                action, slot, arg = command(text)
+            else:
+                check(type(tool) is dict and set(tool) == {'name', 'arguments'})
+                action, slot, arg = decode(tool['name'], tool['arguments'])
+                # A model cannot authorize a dispatch or persist a preference.
+                if action == 'send' or (action == 'settings' and arg in ('keep', 'undo', 'rollback')):
+                    if text is None:
+                        return 'This mode only supports browsing and previews.'
+                    parsed = command(text)
+                    # Keep the transcription, including its punctuation. Only tolerate
+                    # an automatic sentence-final period missing from the proposal.
+                    if action == 'send' and parsed == ('send', slot, arg + '.'):
+                        arg = parsed[2]
+                    if parsed != (action, slot, arg):
+                        return 'Request unclear. No change made.'
+                    action, slot, arg = parsed
+            if action == 'clarify':
+                return 'Please clarify the action and use a session number if needed.'
+            if action == 'delivery':
+                row = self.ledger.db.execute(
+                    'SELECT state FROM delivery WHERE thread=? ORDER BY rowid DESC LIMIT 1',
+                    (self.thread,)).fetchone()
+                if not row:
+                    return 'No instruction recorded in this thread.'
+                return receipt(row[0])
             if action == 'settings':
                 before = self.preferences.current
                 result = self.preferences.respond(arg)
@@ -233,11 +266,18 @@ class Call:
                             counts[group] = counts.get(group, 0) + 1
                 return self.present([f'{g}, {counts[g]}' for g in sorted(counts, key=str.casefold)]
                                     or ['No verified groups.'])
-            if action in ('list', 'group'):
+            if action in ('list', 'group', 'search'):
                 lines = []
                 for i, row in enumerate(rows, 1):
-                    if row is not None and (action == 'list' or any(
-                            group.casefold() == arg.casefold() for group in row['groups'])):
+                    if row is None:
+                        continue
+                    if action == 'search':
+                        matches = any(arg.casefold() in field.casefold()
+                                      for field in [row['label'], *row['groups']])
+                    else:
+                        matches = action == 'list' or any(
+                            group.casefold() == arg.casefold() for group in row['groups'])
+                    if matches:
                         name = f"{row['provider']} {row['label']}"
                         groups = ', '.join(row['groups']) or 'no verified group'
                         selected = ' selected' if row['target'] == self.target else ''
@@ -245,7 +285,7 @@ class Call:
                             lines.append(f"Session {i} {row['label']}{selected}")
                         else:
                             lines.append(f'Session {i} {name} in {groups}{selected}')
-                return self.present(lines or ['No matching sessions.' if action == 'group'
+                return self.present(lines or ['No matching sessions.' if action != 'list'
                                               else 'No enrolled sessions available.'])
             if slot is not None:
                 check(0 < slot <= len(rows))
@@ -290,8 +330,7 @@ class Call:
             if action == 'read':
                 return ('Clipped reply. ' if reply['clipped'] else 'Reply. ') + reply['text']
             if action == 'send':
-                return ('Accepted by the agent. Completion unknown.' if state == 'accepted'
-                        else 'Submitted. Acceptance and completion unconfirmed.')
+                return receipt(state)
             return 'Selected ' + row['label']
         except Exception:
             return 'Session unavailable. Ask for the current list.'

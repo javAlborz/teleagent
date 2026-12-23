@@ -35,12 +35,12 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends py
 FROM python AS voice
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates python3 python3-websockets \
     && rm -rf /var/lib/apt/lists/* /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable
-COPY voice.py inventory.py frames.py /opt/
+COPY voice.py dialogue.py inventory.py frames.py /opt/
 USER 20102:20102
 ENTRYPOINT ["python3","-B","/opt/voice.py"]
 
 FROM python AS controller
 RUN rm -rf /var/lib/apt/lists/* /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable
-COPY controller.py inventory.py frames.py phone.py behavior.py media.py relay.py owner.py /opt/
+COPY controller.py dialogue.py inventory.py frames.py phone.py behavior.py media.py relay.py owner.py /opt/
 USER 20103:20103
 ENTRYPOINT ["python3","-B","/opt/controller.py"]
