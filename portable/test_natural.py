@@ -343,6 +343,13 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('Please say it again', await self.say(unclear))
         with self.assertRaises(ValueError):
             dialogue.decode('clarify', '{"reason":"unclear"}', True)
+        # A malformed choice asks again and never sends or drops the waiting draft.
+        await self.say(('list_sessions', {}))
+        self.assertIn('Please say it again', await self.say(('clarify', {'reason': 'unknown', 'heard': 'x'})))
+        await self.say(ask('2', 'Run the tests.'))
+        self.assertIn('Say yes to send it', await self.say(('reply_to_draft', {'answer': 'yes'})))
+        self.assertFalse(self.fixture.sent)
+        self.assertIsNotNone(self.call.draft)
 
     async def test_sessions_without_a_group_are_listed_plainly(self):
         self.assertIn('Session 1 codex homelab-infra in Garden\n', await self.say(('list_sessions', {})))

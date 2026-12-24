@@ -480,7 +480,13 @@ class Call:
                 action, slot, arg = command(text)
             else:
                 check(type(tool) is dict and set(tool) == {'name', 'arguments'})
-                action, slot, arg = decode(tool['name'], tool['arguments'], natural)
+                try:
+                    action, slot, arg = decode(tool['name'], tool['arguments'], natural)
+                except (ValueError, KeyError, TypeError):
+                    if not natural:
+                        raise
+                    # The model broke its own format. Nothing was understood.
+                    action, slot, arg = 'clarify', None, 'unclear'
                 if natural:
                     reply, agreement = await self.natural(action, slot, arg, read, words)
                     if reply is not None:
