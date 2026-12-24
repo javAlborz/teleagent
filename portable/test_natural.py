@@ -70,10 +70,36 @@ class Drafts(test_sessions.RelayTests):
 
     async def test_words_must_agree_even_when_the_model_does(self):
         await self.say(ask('2', 'Delete the logs.'))
-        for heard in ('Send it.', 'Do it.', 'Is it okay to send it?', 'Did you say yes?',
-                      'Yes, but do not push.', 'Say yes to the plumber.', 'She said yes, send it.', 'Not okay.'):
+        for heard in ('Send it.', 'Do it.', 'Not okay.'):
             self.assertIn('Say yes to send it', await self.say(answer(heard)))
+        whole = 'I have not changed it. To session 2, billing-api: Delete the logs. Shall I send it as it is?'
+        for heard in ('Is it okay to send it?', 'Did you say yes?', 'Yes, but what does it do?',
+                      'Say yes to the plumber.', 'She said yes, send it.'):
+            for choice in ('yes', 'unclear'):
+                key = self.call.draft.key
+                self.assertEqual(await self.say(answer(heard, choice)), whole)
+                # The earlier readback no longer counts.
+                self.assertEqual(await self.say(answer('Yes.'), read=key), whole)
         self.assertFalse(self.fixture.sent)
+        # The caller heard that nothing was added and still agrees.
+        self.assertIn('Sent to session 2', await self.say(answer('Yes.')))
+        await self.say(ask('2', 'Run the tests'))
+        # Only the yes was understood. The caller's own words are added and read back.
+        for choice in ('yes', 'unclear'):
+            self.assertEqual(await self.say(answer('Yes, but do not push.', choice)),
+                             'To session 2, billing-api: Run the tests. Do not push. Shall I send it?')
+            await self.say(ask('2', 'Run the tests.'))
+        # Nobody was named, so it belongs to the waiting draft.
+        self.assertEqual(await self.say(ask('unknown', 'Do not push.')),
+                         'To session 2, billing-api: Run the tests. Do not push. Shall I send it?')
+        self.assertEqual(self.fixture.sent, ['Delete the logs.'])
+        await self.say(ask('2', 'Run the tests.'))
+        # Labelled as a change, but the message is the same.
+        self.assertIn('I have not changed it.', await self.say(ask('2', 'Run the tests.', 'Yes, but do not push.')))
+        self.assertNotIn('changed', await self.say(('recipient', {'to': '3'})))
+        await self.say(('recipient', {'to': '2'}))
+        reply = await self.say(ask('selected', 'Run the tests. Do not push.'))
+        self.assertEqual(reply, 'To session 2, billing-api: Run the tests. Do not push. Shall I send it?')
         self.assertIn('Sent', await self.say(answer('Yes, session two.')))
 
     async def test_a_yes_heard_only_with_the_question_in_mind_is_refused(self):
@@ -119,7 +145,7 @@ class Drafts(test_sessions.RelayTests):
                             ('session three', 3), ('garden docs', 5)]:
             reply = await self.say(ask(to, 'Continue.'))
             self.assertEqual(self.call.draft.session, session, to)
-            self.assertIn('Shall I send it?', reply)
+            self.assertIn('Shall I send it', reply)
         self.fixture.labels.append('late')
         for to in ('9', '6', 'telemetry', 'unknown', 'the agent', 'selected'):
             self.call.draft = None
@@ -443,6 +469,18 @@ class Speech(unittest.IsolatedAsyncioTestCase):
                       'Yes, but wait for the build.', 'Of course not.', 'Not exactly.', 'All right, stop.',
                       'Uh.', 'Um, I guess.', 'Uh, no.'):
             self.assertFalse(dialogue.agreed(heard)[0], heard)
+
+    def test_words_after_a_yes_are_kept(self):
+        for heard, words in (('Yes, but do not push the branch.', 'Do not push the branch.'),
+                             ("Okay but don't touch it", "Don't touch it"),
+                             ('Sure, only after the build is done.', 'Only after the build is done.'),
+                             ('Yes, unless someone is using it.', 'Unless someone is using it.'),
+                             ('Yes, go ahead and send it, but skip the slow ones.', 'Skip the slow ones.'),
+                             ('Yes, and tell me when it is done and clean.', 'Tell me when it is done and clean.')):
+            self.assertEqual(dialogue.added(heard), words, heard)
+        for heard in ('', 'Yes.', 'Yes, go ahead and send it.', 'No, but thanks.', 'She said yes, but I doubt it.',
+                      'Yes, but what does it do?', 'Do not push the branch.', 'Yes, but'):
+            self.assertIsNone(dialogue.added(heard), heard)
 
     def test_functions_follow_the_draft(self):
         def offered(draft):

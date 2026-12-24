@@ -10,7 +10,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
-from dialogue import HELP, REASONS, agreed, decode, leaving, needs_quote, redirected
+from dialogue import HELP, REASONS, added, agreed, decode, leaving, needs_quote, redirected
 from behavior import Preferences, change
 from inventory import check, encode
 from owner import plain
@@ -45,14 +45,19 @@ class Draft(NamedTuple):
     message: str
     sent: int
     expires: float
+    unchanged: bool = False
+
+    def plus(self, words):
+        return self.message + ('' if self.message[-1] in '.?!' else '.') + ' ' + words
 
     def aloud(self):
         if self.session is None:
             return 'Which session should get it?'
         end = '' if self.message[-1] in '.?!' else '.'
         again = ('You already sent this. ', ' again') if self.sent else ('', '')
-        return (f'{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
-                f'Shall I send it{again[1]}?')
+        note = ('I have not changed it. ', ' as it is') if self.unchanged else ('', '')
+        return (f'{note[0]}{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
+                f'Shall I send it{again[1]}{note[1]}?')
 
 
 def named(name, rows):
@@ -415,6 +420,16 @@ class Call:
             other = redirected(arg)
             if other and re.fullmatch(NUMBER, other) and number(other) != draft.session:
                 action, arg = 'recipient', str(number(other))
+        said = arg if draft and draft.session and action in ('confirm', 'unsure') and not agreed(arg)[0] else ''
+        if added(said):
+            # "Yes, but do not push" with only the yes understood. Add the rest word for word.
+            return await self.propose('selected', draft.plus(added(said)), draft), None
+        if len(said.split()) > 2:
+            # More than a yes. The next one must follow a full readback that says nothing changed.
+            self.draft = draft._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90, unchanged=True)
+            return self.draft.aloud(), None
+        if action == 'unsure':
+            action, arg = 'clarify', 'unclear'
         if action == 'hangup' and not leaving(arg):
             if not draft:
                 return 'Say goodbye to end the call.', None
@@ -426,7 +441,17 @@ class Call:
                 and arg['to'] in ('selected', str(draft.session))):
             action, arg = 'confirm', arg['heard']
         if action == 'instruct':
-            return await self.propose(arg['to'], arg['message'], draft), None
+            to, message = arg['to'], arg['message']
+            if draft and draft.session and to.casefold().strip() == 'unknown':
+                # Nobody else was named, so it belongs to the waiting draft.
+                to = 'selected'
+                if draft.message.rstrip('.?!').casefold() not in message.casefold():
+                    message = draft.plus(message)
+            reply, new = await self.propose(to, message, draft), self.draft
+            if draft and new and new.target and (new.target, new.message) == (draft.target, draft.message):
+                self.draft = new._replace(unchanged=True)
+                reply = self.draft.aloud()
+            return reply, None
         if action == 'cancel':
             return 'Dropped. Nothing was sent.' if draft else 'Nothing is waiting.', None
         if action in ('confirm', 'repeat', 'clarify') and draft:

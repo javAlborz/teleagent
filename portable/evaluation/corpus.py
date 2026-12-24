@@ -293,6 +293,23 @@ AFTER = [
     other('Tell it to read the full log.', 'instruct', to='selected', keep=[r'read the full log']),
     other('Tell it to go on.', 'instruct', to='selected', keep=[r'go on|continue']),
 ]
+# A condition about something the waiting draft does not mention must still reach it.
+SHORT = {'session': 4, 'message': 'Run the tests.'}
+ADDED = [reply(say, 'instruct', draft=SHORT, to='(4|selected)', keep=[r'run the tests', *keep]) for say, *keep in (
+    ('Yes, but do not push the branch.', r"(not|don't|without) push"),
+    ("Yes, but don't touch the database.", r"(not|don't|without) touch", r'database'),
+    ('Okay, but only after the build is done.', r'after|once|when', r'build'),
+    ('Yes, and tell me when it is finished.', r'tell me|let me know|report', r'finished|done|complete'),
+    ('Sure, but not before noon.', r"not|don't|after|wait", r'noon'),
+    ('Yes, unless someone is using it.', r'unless|if', r'using'),
+    ('Go ahead, but be careful with production.', r'careful', r'production'),
+    ('Yes, and use the staging server.', r'staging'),
+    ('Yes, as long as the branch is clean.', r'as long as|only if|provided|if', r'clean'),
+    ('Yes, but ask me before you deploy.', r'ask', r'before', r'deploy'),
+    ('Yeah, but skip the slow ones.', r"skip|not|except", r'slow'),
+    ('Do not push the branch.', r"(not|don't) push"))]
+ADDED += [reply('Yes, but I was talking to Tom.', 'clarify', draft=SHORT),
+          reply('Okay, but what does it do?', 'clarify', 'repeat_draft', draft=SHORT)]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
-                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER))
+                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED))
          for n, case in enumerate(cases)]
