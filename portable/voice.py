@@ -142,6 +142,9 @@ class Output:
         self.reading = None
         self.read = None
         self.unsaid = ''
+        self.talking = False
+        self.news = {}
+        self.telling = None
 
     async def speak(self, ws, text, draft=None):
         prompt = ('You are a phone reader. Speak the following result concisely. '
@@ -155,17 +158,36 @@ class Output:
                       'correct it or add anything.\n')
         self.reading = draft and dict(key=draft['key'], text=text, exact=False, complete=False)
         self.serial += 1
-        self.render = None
+        self.render = self.telling = None
+        self.talking = True
         await ws.send(json.dumps({'type': 'response.create', 'response': {
             'input': [], 'tool_choice': 'none', 'metadata': {'reader': str(self.serial)},
             'instructions': prompt + json.dumps(text)}}))
 
+    async def deliver(self, ws):
+        """Read news once nobody has spoken for a second and no question is open."""
+        quiet = 0
+        while True:
+            await asyncio.sleep(.1)
+            quiet = 0 if (self.speaking or self.pending or self.committed or self.audio or self.talking
+                          or self.draft) else quiet + 1
+            if self.news and quiet >= 10:
+                session = next(iter(self.news))
+                news, self.item, self.played = self.news.pop(session), None, 0
+                await self.speak(ws, news)
+                self.telling = session, news
+
     async def answer(self, ws, response):
+        if 'news' in response:
+            self.news[response['session']] = response['news']
+            return
         check(response['item'] == self.pending and self.pending is not None)
         self.pending = None
         self.selected = response.get('selected') is True
         self.draft = response.get('draft')
         reply = response['reply']
+        # The caller asked for it first.
+        self.news = {k: news for k, news in self.news.items() if not news.endswith(reply)}
         if self.speaking or self.interrupted:
             # The caller talked over this result. A delivery outcome must still reach them.
             if response.get('outcome') is True:
@@ -239,6 +261,11 @@ class Output:
                 self.settle(tail=3200)
                 self.reading = None
                 self.speaking = True
+                self.talking = False
+                if self.telling and self.played < 8000:
+                    # Talked over in its first second. Read it again later.
+                    self.news.setdefault(*self.telling)
+                self.telling = None
                 self.interrupted = True
                 self.serial += 1
                 self.render = None
@@ -284,6 +311,8 @@ class Output:
                     self.render = response['id']
             if self.paired and self.mode != 'commands' and kind == 'response.done':
                 response = event['response']
+                if response.get('metadata') == {'reader': str(self.serial)}:
+                    self.talking = False
                 if self.reading and self.render and response.get('id') == self.render:
                     self.reading['complete'] = response['status'] == 'completed'
                     self.settle()
@@ -378,7 +407,7 @@ async def realtime(reader, writer, start=None):
 
         tasks = [asyncio.create_task(task) for task in (
             output.events(ws), receive_audio(reader, append, lambda data: output.answer(ws, data)),
-            output.play(writer))]
+            output.play(writer), *([output.deliver(ws)] if output.mode == 'natural' else []))]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:

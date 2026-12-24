@@ -380,7 +380,18 @@ With `natural`, address an agent the way you would a colleague.
 | “Ask the infrastructure one to look into it” | Finds the session by name. Asks which one if several match. |
 | “Cancel” | Drops the draft. |
 | “What did garden say?” or “select garden” | Reads or selects the session with that name. |
+| “What did it answer?” or “did it reply?” | Reads the latest message, or says there is no new one yet. |
+| “Read the rest” or “read the full reply” | Continues a long reply, or reads all of it. |
+| “Tell me when session two answers” | Reads its new messages as they arrive. |
 | “Goodbye” | Ends the call. Other sounds do not. |
+
+After sending, the phone checks that session every three seconds until the
+call ends. It reads a new message once the text stops changing and nobody has
+spoken for a second. It never interrupts a waiting draft. An agent can write
+several messages before it is done, so a new message is not proof that the
+work is complete. The check reads the session's history and uses no model.
+Long replies start with about sixty words. Links and code blocks are named,
+not spelled out. The full reply includes the code.
 
 Browsing, reading, settings and receipts take one pass and no confirmation.
 The controller resolves the recipient from its own numbered list. It holds
@@ -416,7 +427,8 @@ The controller writes one line per request to `/state/calls/YYYY-MM-DD.jsonl`.
 It holds the time, the chosen function with the words it heard, the second
 listen, whether the readback finished, the phone's answer and how long that
 took. It holds session names and drafts, so treat it as private. It holds no
-audio. For an agent's reply it holds only the length. Files are readable by
+audio. For an agent's reply it holds only the length. When the phone did not
+understand, it holds the words the phone heard. Files are readable by
 the controller only and are deleted after seven days. A write failure never
 affects a call. To read today's calls:
 

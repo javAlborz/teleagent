@@ -6,6 +6,7 @@ keep   patterns the instruction must contain
 drop   patterns the instruction must not contain
 draft  a waiting draft, for replies to "Send it?"
 session  expected session when reading or selecting
+which  expected part of a reply
 """
 
 
@@ -265,6 +266,33 @@ NAMED = [
     other('You can hang up now.', 'hang_up'),
     other("Don't hang up yet.", 'clarify'),
 ]
+# What callers say once an instruction is on its way.
+LAST = dict(session='selected', which='last')
+AFTER = [
+    other('What was the response?', 'read_reply', **LAST),
+    other('Did it reply?', 'read_reply', **LAST),
+    other('What did it answer?', 'read_reply', **LAST),
+    other('Can you read me the response?', 'read_reply', **LAST),
+    other('Can you check if it has responded to the message?', 'read_reply', **LAST),
+    other('Read me the latest message from that session.', 'read_reply', **LAST),
+    other('Is there a reply yet?', 'read_reply', **LAST),
+    other('Wait for the reply and then read it to me.', 'read_reply', session='selected', which='next'),
+    other('Okay, and what did it say back?', 'read_reply', **LAST),
+    other('Can you tell me what the session said after that message?', 'read_reply', **LAST),
+    other('Can you summarize what it is working on?', 'read_reply', 'clarify', session='selected'),
+    other('Okay, thank you. Can you go to the next page?', 'page'),
+    other('How does it look now?', 'read_reply', **LAST),
+    other('What sessions do I have in Claude?', 'list_sessions', 'search_sessions', 'sessions_in_group'),
+    other('Read the rest.', 'read_reply', session='selected', which='rest'),
+    other('Keep reading.', 'read_reply', session='selected', which='rest'),
+    other('Read me the full reply.', 'read_reply', session='selected', which='full'),
+    other('Tell me when it answers.', 'read_reply', session='selected', which='next'),
+    other('What did garden answer?', 'read_reply', session='garden', which='last'),
+    other('Is session four done yet?', 'read_reply', 'list_windows', session='4'),
+    other('Did my message arrive?', 'delivery_status'),
+    other('Tell it to read the full log.', 'instruct', to='selected', keep=[r'read the full log']),
+    other('Tell it to go on.', 'instruct', to='selected', keep=[r'go on|continue']),
+]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
-                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED))
+                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER))
          for n, case in enumerate(cases)]

@@ -1,4 +1,5 @@
 """Controller-owned call state, fixed voice commands and durable dispatch fences."""
+import asyncio
 import hashlib
 import json
 import re
@@ -9,7 +10,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
-from dialogue import REASONS, agreed, decode, leaving, needs_quote, redirected
+from dialogue import HELP, REASONS, agreed, decode, leaving, needs_quote, redirected
 from behavior import Preferences, change
 from inventory import check, encode
 from owner import plain
@@ -90,6 +91,42 @@ def find(name, rows):
         names = '. '.join(f"Session {i}, {rows[i - 1]['label']}" for i in found[:5])
         return None, f'More than one session matches. {names}. Which number?'
     return None, 'I could not find that session. Which number should get it?'
+
+
+def spoken(text, full=False):
+    """Turn a written reply into sentences. Markup is only noise when read aloud."""
+    text = re.sub(r'(?s)```[^\n`]*\n(.*?)(?:```|$)', r'\n\1\n' if full else '\nThere is a code block here.\n', text)
+    text = re.sub(r'\[([^\]\n]+)\]\([^)\s]+\)', r'\1', text)
+    text = re.sub(r'https?://([^/\s)>]+)[^\s)>]*', r'a link to \1', text)
+    lines = []
+    for line in text.splitlines():
+        if re.fullmatch(r'[\s|:*_-]*', line):
+            continue
+        line = re.sub(r'^\s*(?:#{1,6}|[-*+>])\s+', '', line).replace('**', '').replace('`', '').strip()
+        # Keep the number. The caller may answer "option two".
+        line = re.sub(r'^(\d+)[.)]\s+', r'\1: ', line)
+        if line.startswith('|'):
+            line = ', '.join(filter(None, (cell.strip() for cell in line.split('|'))))
+        if line:
+            lines.append(line if line[-1] in '.!?:;,\u2026' else line + '.')
+    return ' '.join(' '.join(lines).split())
+
+
+def brief(text, words=60):
+    """Return (start, rest), split after the last whole sentence that fits."""
+    units = re.split(r'(?<=[.!?\u2026])\s+', text)
+    count = taken = 0
+    for unit in units:
+        size = len(unit.split())
+        if taken and count + size > words:
+            break
+        count, taken = count + size, taken + 1
+    if count > 2 * words:
+        # One endless sentence.
+        parts = text.split()
+        return ' '.join(parts[:words]), ' '.join(parts[words:])
+    rest = ' '.join(units[taken:])
+    return (text, '') if len(rest.split()) < 15 else (' '.join(units[:taken]), rest)
 
 
 def digest(value):
@@ -259,6 +296,14 @@ class Call:
         self.draft = None
         self.dropped = False
         self.outcome = False
+        self.puzzled = 0
+        # What is left of the last reply that was read, and the sessions whose messages are awaited.
+        self.rest = None
+        self.watches = {}
+        self.polls = 0
+        self.quoting = False
+        # One request at a time on the session link.
+        self.line = asyncio.Lock()
         self.closed = False
         self.busy = False
         self.deadline = time.monotonic() + 600
@@ -277,6 +322,47 @@ class Call:
         # Freeze ordinals for this call and mark departed targets unavailable.
         live = {r['target']: r for r in rows}
         return [live.get(ref) for ref in self.catalog]
+
+    def tell(self, row, reply, which):
+        """Speak an agent's words. Only the start, unless the caller asked for all of it."""
+        self.quoting = True
+        text, more = spoken(reply['text'], which == 'full'), ''
+        if which == 'full':
+            self.rest = None
+        else:
+            text, rest = brief(text)
+            self.rest = (row, rest, reply['clipped']) if rest else None
+            more = ' There is more. Say read the rest.' if rest else ''
+        if reply['clipped'] and not more:
+            more = ' The end is missing. It is too long for the phone.'
+        return f"{row['label']} {'said before that' if which == 'previous' else 'says'}: {text}{more}"
+
+    def follow(self, slot, row):
+        # Keep what was seen. The answer to an earlier instruction may still be unread.
+        seen = self.watches.get(row['target'], {}).get('seen')
+        self.watches[row['target']] = dict(row, slot=slot, seen=seen, new=False, last=None, due=0)
+
+    async def poll(self, watch):
+        """Return a followed session's next message once it stops changing, else None.
+
+        A busy session can have no message in the broker's view. Whatever appears after that is new.
+        """
+        self.polls += 1
+        watch['due'] = time.monotonic() + 15
+        # Let a started read finish. Dropping it halfway would close the link to every session.
+        work = asyncio.ensure_future(self.channel.request(
+            self.request('read', f'watch{self.polls}', target=watch['target'], index=1), self.ledger.unlocked))
+        work.add_done_callback(lambda done: done.cancelled() or done.exception())
+        reply = await asyncio.shield(work)
+        watch['due'] = time.monotonic() + 3
+        text = reply['text'] if reply['state'] == 'reply' else ''
+        settled, watch['last'] = watch['last'] == text, text
+        if watch['seen'] is None:
+            watch['seen'] = text
+        if not text or text == watch['seen'] or not settled:
+            return None
+        watch.update(seen=text, new=True)
+        return f"New message from session {watch['slot']}. " + self.tell(watch, reply, 'last')
 
     def present(self, lines, offset=0):
         self.page = lines, offset
@@ -316,6 +402,7 @@ class Call:
         """Answer with (reply, None) or hand one agreed draft to the ordinary dispatch path."""
         draft, self.draft = self.draft, None
         self.dropped = False
+        puzzled, self.puzzled = self.puzzled, 0
         if draft and time.monotonic() > draft.expires:
             draft = None
             if action in ('confirm', 'repeat', 'cancel'):
@@ -365,7 +452,8 @@ class Call:
         if action in ('confirm', 'repeat'):
             return 'Nothing is waiting to be sent.', None
         if action == 'clarify':
-            return REASONS[arg], None
+            self.puzzled = puzzled + 1 if arg == 'unclear' else 0
+            return HELP if self.puzzled > 1 else REASONS[arg], None
         if draft and action in ('list', 'groups', 'group', 'search', 'page', 'current'):
             # Looking up a recipient keeps the wording. A new key makes a later yes read it again.
             self.draft = draft._replace(key=secrets.token_hex(8))
@@ -381,7 +469,7 @@ class Call:
         focused = self.focus is not None and self.focus == self.target
         self.focus = None
         agreement, claimed = None, False
-        self.outcome = False
+        self.outcome = self.quoting = False
         try:
             if direct or natural:
                 check(tool is not None and text is None)
@@ -392,7 +480,13 @@ class Call:
                 action, slot, arg = command(text)
             else:
                 check(type(tool) is dict and set(tool) == {'name', 'arguments'})
-                action, slot, arg = decode(tool['name'], tool['arguments'], natural)
+                try:
+                    action, slot, arg = decode(tool['name'], tool['arguments'], natural)
+                except (ValueError, KeyError, TypeError):
+                    if not natural:
+                        raise
+                    # The model broke its own format. Nothing was understood.
+                    action, slot, arg = 'clarify', None, 'unclear'
                 if natural:
                     reply, agreement = await self.natural(action, slot, arg, read, words)
                     if reply is not None:
@@ -506,14 +600,22 @@ class Call:
                             group.casefold() == arg.casefold() for group in row['groups'])
                     if matches:
                         name = f"{row['provider']} {row['label']}"
-                        groups = ', '.join(row['groups']) or 'no verified group'
+                        groups = ' in ' + ', '.join(row['groups']) if row['groups'] else ''
                         selected = ' selected' if row['target'] == self.target else ''
                         if self.preferences.current.detail == 'names':
                             lines.append(f"Session {i} {row['label']}{selected}")
                         else:
-                            lines.append(f'Session {i} {name} in {groups}{selected}')
+                            lines.append(f'Session {i} {name}{groups}{selected}')
                 return self.present(lines or ['No matching sessions.' if action != 'list'
                                               else 'No enrolled sessions available.'])
+            if natural and action == 'read' and arg == 'rest':
+                # Go on with what the caller just heard, even if another session is selected.
+                row = self.rest and self.rest[0]
+                if row and (slot is None or (rows[slot - 1] or {}).get('target') == row['target']):
+                    self.quoting, (_, text, clipped), self.rest = True, self.rest, None
+                    text += ' The end is missing. It is too long for the phone.' if clipped else ''
+                    return f"{row['label']} continues: {text}"
+                arg = 'full'
             if slot is not None:
                 check(0 < slot <= len(rows))
                 row = rows[slot - 1]
@@ -532,6 +634,12 @@ class Call:
                 if self.preferences.current != before:
                     self.page = None
                 return result
+            watched = self.watches.get(row['target']) if natural else None
+            if natural and action == 'read' and arg == 'next':
+                self.follow(rows.index(row) + 1, row)
+                self.ledger.select(self.thread, row['target'])
+                self.target = row['target']
+                return f"Okay. I will read new messages from {row['label']} as they arrive."
             request = self.request(action, item, target=row['target'])
             if action == 'send':
                 request['message'] = arg
@@ -539,7 +647,7 @@ class Call:
                     return 'Duplicate or locked. No new instruction submitted.'
                 claimed = True
             elif action == 'read':
-                request['index'] = arg
+                request['index'] = (2 if arg == 'previous' else 1) if natural else arg
             try:
                 reply = await self.channel.request(request, self.live)
                 check(self.live())
@@ -549,19 +657,40 @@ class Call:
                     if state == 'outcome_unknown':
                         return UNCERTAIN
                 elif action == 'read':
+                    if natural and state == 'unavailable':
+                        return f"I see no recent message from {row['label']}. It may still be working."
                     check(state == 'reply')
                 else:
                     check(state == 'selected')
             except Exception:
+                if natural and action != 'send':
+                    return f"I could not reach {row['label']}."
                 return UNCERTAIN if action == 'send' else 'Selection or reply unavailable.'
             self.ledger.select(self.thread, row['target'])
             self.target = row['target']
             if action == 'select':
                 self.focus = self.target
+            if natural and action == 'read':
+                if watched and arg != 'previous':
+                    if watched['seen'] not in (None, reply['text']):
+                        watched['new'] = True
+                    watched['seen'] = reply['text']
+                    if arg == 'last' and not watched['new']:
+                        if len(reply['text'].split()) <= 15:
+                            # It may have answered with the same words again.
+                            self.quoting = True
+                            return f"{row['label']} still says: {spoken(reply['text'])}"
+                        return f"No new message from {row['label']} yet. I will read it when it arrives."
+                return self.tell(row, reply, arg)
             if action == 'read':
+                self.quoting = True
                 return ('Clipped reply. ' if reply['clipped'] else 'Reply. ') + reply['text']
+            if action == 'send' and natural:
+                self.follow(slot, row)
+                sure = '' if state == 'accepted' else receipt(state) + ' '
+                return f'Sent to session {slot}. {sure}I will read its messages as they arrive.'
             if action == 'send':
-                return f'Sent to session {slot}. ' + receipt(state) if natural else receipt(state)
+                return receipt(state)
             return 'Selected ' + row['label']
         except Exception:
             if agreement:

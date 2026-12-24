@@ -36,6 +36,7 @@ class Synthetic:
         self.revoked = False
         self.routes = []
         self.reply = 'example'
+        self.later = []
         self.clipped = False
 
     async def rpc(self, route, body=None):
@@ -59,7 +60,8 @@ class Synthetic:
                           sessionFingerprint='a' * 64)
             if body['history']:
                 check(body['selection']['role'] == 'assistant')
-                result['history'] = {'selectedMessage': dict(role='assistant', text=self.reply, clipped=self.clipped)}
+                result['history'] = {'selectedMessage': self.reply and dict(
+                    role='assistant', text=self.reply, clipped=self.clipped)}
             return result
         if route == 'prepare':
             self.on_prepare()
@@ -68,6 +70,8 @@ class Synthetic:
                 sessionFingerprint='a' * 64, expectedTurnId='new' if self.drift else 'turn'))
         if route == 'forward':
             self.sent.append(body['request']['message'])
+            for delay, text in self.later:
+                asyncio.get_running_loop().call_later(delay, setattr, self, 'reply', text)
             if self.uncertain:
                 raise TimeoutError()
             return dict(operationId=body['request']['operationId'], completed=False, state='accepted')
@@ -449,7 +453,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('exactly as written', prompts[1])
         self.assertIn('To session 2, Test two: Review it. Do not deploy. Shall I send it?', prompts[1])
         self.assertIn('To session 1, Test one: Review it. Do not deploy. Shall I send it?', prompts[2])
-        self.assertIn('Sent to session 1. Accepted', prompts[3])
+        self.assertIn('Sent to session 1. I will read', prompts[3])
         self.assertIn('To session 1, Test one: Run the tests.', prompts[4])
         self.assertIn('I dropped the waiting draft.', prompts[5])
         self.assertNotIn('exactly as written', prompts[5])
@@ -458,6 +462,30 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Completion unknown', prompts[10])
         self.assertEqual(self.fixture.sent, ['Review it. Do not deploy.', 'Stop.'])
         self.assertFalse(gate.ledger.unlocked())
+        self.assertTrue(self.fixture.revoked)
+
+    async def test_emergency_stop_waits_for_a_request_in_progress(self):
+        (self.root / 'doors').write_text(json.dumps({leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}))
+        gate = Gate(self.root, 'realtime')
+        gate.channel = self.channel
+        self.addCleanup(gate.ledger.db.close)
+        held, rpc = asyncio.Event(), self.fixture.rpc
+
+        async def slow(route, body=None):
+            if route == 'context':
+                await held.wait()
+            return await rpc(route, body)
+        self.agent.rpc = slow
+        reading = asyncio.create_task(self.channel.request(self.call.request('list', 'i'), lambda: True))
+        while not self.channel.busy:
+            await asyncio.sleep(.01)
+        stopping = asyncio.create_task(gate.panic())
+        await asyncio.sleep(.3)
+        self.assertFalse(gate.ledger.unlocked())
+        self.assertFalse(self.fixture.revoked)
+        held.set()
+        await asyncio.wait_for(stopping, 5)
+        await asyncio.gather(reading, return_exceptions=True)
         self.assertTrue(self.fixture.revoked)
 
     async def conversations(self, fresh, resume, mode='commands'):
@@ -566,7 +594,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         answers = [r['answered'] for r in rows if r['event'] == 'request']
         self.assertTrue(answers)
         # What an agent wrote is never copied into the journal.
-        self.assertFalse([a for a in answers if a.startswith(('Reply. ', 'Clipped reply. '))])
-        self.assertEqual(any('Reply. ' in p or 'Clipped reply. ' in p for p in prompts),
+        self.assertFalse([a for a in answers if self.fixture.reply in a])
+        self.assertEqual(any(self.fixture.reply in p for p in prompts),
                          any(re.fullmatch(r'\(agent reply, \d+ characters\)', a) for a in answers))
         return prompts, gate
