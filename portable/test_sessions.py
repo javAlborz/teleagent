@@ -464,6 +464,21 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gate.ledger.unlocked())
         self.assertTrue(self.fixture.revoked)
 
+    async def test_a_condition_the_model_missed_is_not_lost(self):
+        def said(heard):
+            return 'reply_to_draft', {'heard': heard, 'answer': 'yes'}
+        prompts, _ = await self.conversations([
+            ('instruct', {'heard': 'Tell them.', 'to': '2', 'message': 'Run the tests.'}),
+            said('Yes, but do not push the branch.'),
+            ('instruct', {'heard': 'Do not push the branch.', 'to': 'selected',
+                          'message': 'Run the tests. Do not push the branch.'}),
+            said('Yes.'),
+        ], [('delivery_status', {})], 'natural')
+        self.assertIn('exactly as written', prompts[2])
+        self.assertIn('I have not changed it. To session 2, Test two: Run the tests. Shall I send it as it is?', prompts[2])
+        self.assertIn('To session 2, Test two: Run the tests. Do not push the branch. Shall I send it?', prompts[3])
+        self.assertEqual(self.fixture.sent, ['Run the tests. Do not push the branch.'])
+
     async def test_emergency_stop_waits_for_a_request_in_progress(self):
         (self.root / 'doors').write_text(json.dumps({leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}))
         gate = Gate(self.root, 'realtime')

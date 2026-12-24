@@ -249,8 +249,7 @@ def decode(name, raw, natural=False):
     if name == 'instruct':
         return 'instruct', None, args
     if name == 'reply_to_draft':
-        action = {'yes': 'confirm', 'no': 'cancel', 'repeat': 'repeat', 'unclear': 'clarify'}[args['answer']]
-        return action, None, 'unclear' if action == 'clarify' else args['heard']
+        return {'yes': 'confirm', 'no': 'cancel', 'repeat': 'repeat', 'unclear': 'unsure'}[args['answer']], None, args['heard']
     if name == 'settings':
         option = args['option']
         return 'settings', None, int(option) if option.isdigit() else option

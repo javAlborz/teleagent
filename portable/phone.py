@@ -45,14 +45,16 @@ class Draft(NamedTuple):
     message: str
     sent: int
     expires: float
+    unchanged: bool = False
 
     def aloud(self):
         if self.session is None:
             return 'Which session should get it?'
         end = '' if self.message[-1] in '.?!' else '.'
         again = ('You already sent this. ', ' again') if self.sent else ('', '')
-        return (f'{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
-                f'Shall I send it{again[1]}?')
+        note = ('I have not changed it. ', ' as it is') if self.unchanged else ('', '')
+        return (f'{note[0]}{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
+                f'Shall I send it{again[1]}{note[1]}?')
 
 
 def named(name, rows):
@@ -415,6 +417,13 @@ class Call:
             other = redirected(arg)
             if other and re.fullmatch(NUMBER, other) and number(other) != draft.session:
                 action, arg = 'recipient', str(number(other))
+        if draft and draft.session and len(arg.split() if action in ('confirm', 'unsure') else ()) > 2 and not agreed(arg)[0]:
+            # The caller said more than yes, perhaps a condition the model did not add.
+            # The next yes must follow a full readback that says so.
+            self.draft = draft._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90, unchanged=True)
+            return self.draft.aloud(), None
+        if action == 'unsure':
+            action, arg = 'clarify', 'unclear'
         if action == 'hangup' and not leaving(arg):
             if not draft:
                 return 'Say goodbye to end the call.', None
@@ -426,7 +435,11 @@ class Call:
                 and arg['to'] in ('selected', str(draft.session))):
             action, arg = 'confirm', arg['heard']
         if action == 'instruct':
-            return await self.propose(arg['to'], arg['message'], draft), None
+            reply, new = await self.propose(arg['to'], arg['message'], draft), self.draft
+            if draft and new and new.target and (new.target, new.message) == (draft.target, draft.message):
+                self.draft = new._replace(unchanged=True)
+                reply = self.draft.aloud()
+            return reply, None
         if action == 'cancel':
             return 'Dropped. Nothing was sent.' if draft else 'Nothing is waiting.', None
         if action in ('confirm', 'repeat', 'clarify') and draft:
