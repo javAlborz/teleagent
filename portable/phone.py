@@ -10,7 +10,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
-from dialogue import HELP, REASONS, agreed, decode, leaving, needs_quote, redirected
+from dialogue import HELP, REASONS, added, agreed, decode, leaving, needs_quote, redirected
 from behavior import Preferences, change
 from inventory import check, encode
 from owner import plain
@@ -46,6 +46,9 @@ class Draft(NamedTuple):
     sent: int
     expires: float
     unchanged: bool = False
+
+    def plus(self, words):
+        return self.message + ('' if self.message[-1] in '.?!' else '.') + ' ' + words
 
     def aloud(self):
         if self.session is None:
@@ -417,9 +420,12 @@ class Call:
             other = redirected(arg)
             if other and re.fullmatch(NUMBER, other) and number(other) != draft.session:
                 action, arg = 'recipient', str(number(other))
-        if draft and draft.session and len(arg.split() if action in ('confirm', 'unsure') else ()) > 2 and not agreed(arg)[0]:
-            # The caller said more than yes, perhaps a condition the model did not add.
-            # The next yes must follow a full readback that says so.
+        said = arg if draft and draft.session and action in ('confirm', 'unsure') and not agreed(arg)[0] else ''
+        if added(said):
+            # "Yes, but do not push" with only the yes understood. Add the rest word for word.
+            return await self.propose('selected', draft.plus(added(said)), draft), None
+        if len(said.split()) > 2:
+            # More than a yes. The next one must follow a full readback that says nothing changed.
             self.draft = draft._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90, unchanged=True)
             return self.draft.aloud(), None
         if action == 'unsure':
@@ -435,7 +441,13 @@ class Call:
                 and arg['to'] in ('selected', str(draft.session))):
             action, arg = 'confirm', arg['heard']
         if action == 'instruct':
-            reply, new = await self.propose(arg['to'], arg['message'], draft), self.draft
+            to, message = arg['to'], arg['message']
+            if draft and draft.session and to.casefold().strip() == 'unknown':
+                # Nobody else was named, so it belongs to the waiting draft.
+                to = 'selected'
+                if draft.message.rstrip('.?!').casefold() not in message.casefold():
+                    message = draft.plus(message)
+            reply, new = await self.propose(to, message, draft), self.draft
             if draft and new and new.target and (new.target, new.message) == (draft.target, draft.message):
                 self.draft = new._replace(unchanged=True)
                 reply = self.draft.aloud()

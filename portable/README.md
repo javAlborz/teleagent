@@ -401,8 +401,9 @@ one draft for the current call. A yes counts only when all of these hold.
   its last moment was played without interruption.
 - Every word the caller said is an agreement. A bare “send it” is refused
   because “don't send it” sounds the same when its first syllable is lost.
-- Nothing else was said with it. After “yes, but…” that did not change the
-  message, the phone says “I have not changed it” and reads the draft again.
+- Nothing else was said with it. Words after “yes, but” are added to the
+  message and read back. For anything else the phone says “I have not changed
+  it” and reads the whole draft again.
 - A second request hears the same agreement. It runs at the same time and
   gets only the audio, not the draft or the question. Asked a yes or no
   question, the model alone sometimes reports a yes for a hiss or a clipped

@@ -196,6 +196,18 @@ def agreeing(tool):
     return action == 'confirm' or (action == 'instruct' and agreed(arg['heard'])[0])
 
 
+def added(heard):
+    """What the caller adds after agreeing, in their own words. "Yes, but do not push" adds "Do not push"."""
+    found = None
+    for link in re.finditer(r'(?i)[\s,.;]+(but|and|only|unless|until|after|before|once|if|as long as)\s+', heard):
+        if agreed(heard[:link.start()])[0]:
+            found = heard[link.end():] if link[1].lower() in ('but', 'and') else heard[link.start(1):]
+    if not found or '?' in heard or not found.strip() or agreed(heard)[0]:
+        return None
+    found = found.strip()
+    return found[0].upper() + found[1:]
+
+
 def redirected(heard):
     """Return the session word when the whole utterance only names a new recipient."""
     if heard.rstrip().endswith('?'):

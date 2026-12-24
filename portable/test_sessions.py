@@ -469,9 +469,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             return 'reply_to_draft', {'heard': heard, 'answer': 'yes'}
         prompts, _ = await self.conversations([
             ('instruct', {'heard': 'Tell them.', 'to': '2', 'message': 'Run the tests.'}),
+            said('Is it safe to send it?'),
             said('Yes, but do not push the branch.'),
-            ('instruct', {'heard': 'Do not push the branch.', 'to': 'selected',
-                          'message': 'Run the tests. Do not push the branch.'}),
             said('Yes.'),
         ], [('delivery_status', {})], 'natural')
         self.assertIn('exactly as written', prompts[2])
