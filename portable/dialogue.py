@@ -9,6 +9,8 @@ EFFORTS = ('low', 'medium', 'high')
 MODES = ('commands', 'tools', 'hybrid', 'direct', 'natural')
 NATURAL = """Choose exactly one function for this caller utterance. Never answer in prose.
 The caller manages coding agents by phone. An agent session has a number and a name.
+Only a number alone or right after the word session is a session number. A name can end in
+a number or letter, so "desk three" is the name "desk 3", never 3 and never just "desk".
 Expect words such as build, tests, deploy, branch, pull request, Codex, Claude and Teleagent.
 Never guess words from noise or a fragment.
 
@@ -70,7 +72,9 @@ say before that" are read_reply. "Which agents need me" is list_windows waiting.
 status only. Finding a project or agent by name is search_sessions. "Did it arrive" is
 delivery_status. "Keep these settings", "undo that change", "names only" and "waiting windows
 first" are phone settings, never instructions. "Session three" alone, with nothing waiting,
-is select_session. Only select a session number the caller spoke."""
+is select_session. "What did garden say" and "what is garden doing" are read_reply for garden.
+For read_reply and select_session give the session number as digits, "selected", or the whole
+name they said."""
 REASONS = {
     'several': 'One session and one instruction at a time, please.',
     'discussion': 'Okay. Tell me when you want something sent.',
@@ -130,8 +134,14 @@ SPOKEN = dict(SCHEMA, instruct=('Prepare an instruction for one agent.', {
     'heard': {'type': 'string', 'minLength': 1, 'maxLength': 4000},
     'to': LABEL,
     'message': {'type': 'string', 'minLength': 1, 'maxLength': 4000}}),
-    clarify=('Nothing to send or do yet.', {'reason': choices(*REASONS)}))
+    clarify=('Nothing to send or do yet.', {'reason': choices(*REASONS)}),
+    hang_up=('End this call. Only for goodbye, hang up or a similar farewell.', {
+        'heard': {'type': 'string', 'minLength': 1, 'maxLength': 400}}))
 del SPOKEN['send_instruction']
+for _name in ('read_reply', 'select_session'):
+    # The controller finds a spoken name in its own list. The model never picks a number for it.
+    SPOKEN[_name] = (SPOKEN[_name][0].replace('enrolled number', 'session'), dict(SPOKEN[_name][1], session=dict(
+        LABEL, description='Session number as digits, selected, or the whole name such as desk 3.')))
 ANSWERS = {
     'reply_to_draft': ('A direct answer about sending the waiting draft.', {
         'heard': {'type': 'string', 'minLength': 1, 'maxLength': 400},
@@ -156,6 +166,15 @@ def agreed(heard):
     if not match or not re.search(rf'\b(?:{YES})\b', text):
         return False, None
     return True, match['number']
+
+
+def leaving(heard):
+    """Whether the words end a call. A cough or a misheard fragment must not."""
+    text = ' '.join(tokens(heard))
+    return bool(re.search(r'\b(?:good ?bye|bye|hang up|hanging up|good ?night|see you|talk (?:to you )?later|'
+                          r'(?:end|close|finish) (?:the |this )?call|(?:that is|thats|that will be) (?:all|it)|'
+                          r'(?:i am|im|we are|were) (?:all )?done)\b', text)
+                and not re.search(r'\b(?:not|dont|never|wait)\b', text))
 
 
 def agreeing(tool):
@@ -210,7 +229,7 @@ def decode(name, raw, natural=False):
     ref = args.get('session')
     if ref == 'selected':
         check(name in ('read_reply', 'send_instruction'))
-    slot = int(ref) if ref and ref != 'selected' else None
+    slot = int(ref) if ref and re.fullmatch('[1-9][0-9]{0,2}', ref) else None if ref == 'selected' else ref
     if name == 'send_instruction':
         check(len(args['message'].encode()) <= 12000)
         return 'send', slot, args['message']
@@ -235,7 +254,7 @@ def decode(name, raw, natural=False):
         'read_reply': ('read', slot, 2 if args.get('which') == 'previous' else 1),
         'preview_session_settings': ('preview', slot, None),
         'delivery_status': ('delivery', None, None),
-        'hang_up': ('hangup', None, None),
+        'hang_up': ('hangup', None, args.get('heard')),
         'clarify': ('clarify', None, args.get('reason')),
         'recipient': ('recipient', None, args.get('to')),
     }[name]

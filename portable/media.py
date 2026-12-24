@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import secrets
 import uuid
 import time
@@ -12,9 +13,46 @@ from frames import ASK, ANSWER, START, frame, send
 from phone import Call, Ledger
 from relay import Channel
 
+
+class Journal:
+    """What the phone heard, chose and answered, so a bad call can be explained afterwards.
+
+    It stays in the state volume for seven days. No audio, and only the length of an agent's reply.
+    A journal problem never affects a call.
+    """
+    def __init__(self, folder):
+        self.folder = folder
+
+    def prune(self):
+        oldest = time.strftime('%Y-%m-%d', time.gmtime(time.time() - 7 * 86400))
+        for path in self.folder.glob('????-??-??.jsonl'):
+            if path.stem <= oldest:
+                path.unlink(missing_ok=True)
+
+    def write(self, call, **entry):
+        try:
+            self.folder.mkdir(mode=0o700, exist_ok=True)
+            now = time.gmtime()
+            row = dict(at=time.strftime('%Y-%m-%dT%H:%M:%SZ', now), call=call.identity[:8], **entry)
+            path = self.folder / time.strftime('%Y-%m-%d.jsonl', now)
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), 'a') as f:
+                f.write(json.dumps(row) + '\n')
+        except (OSError, TypeError, ValueError):
+            print('Call journal unavailable', flush=True)
+
+    async def keep(self):
+        while True:
+            try:
+                self.prune()
+            except OSError:
+                print('Call journal unavailable', flush=True)
+            await asyncio.sleep(3600)
+
+
 class Gate:
     def __init__(self, state, mode):
         self.mode = mode
+        self.journal = Journal(Path(state) / 'calls')
         self.doors = {uuid.UUID(value).bytes: key for key, value in
                       json.loads((state / 'doors').read_bytes()).items()}
         check(set(self.doors.values()) == {'7', '77', '9'})
@@ -52,12 +90,14 @@ class Gate:
                         lambda: not reader.at_eof() and not writer.is_closing())
             started = time.monotonic()
             self.active = call
+            self.journal.write(call, event='start', leg=leg)
             try:
                 async with asyncio.timeout(600):
                     await self.conversation(reader, writer, call, leg)
             finally:
                 call.closed = True
                 self.active = None
+                self.journal.write(call, event='end', seconds=int(time.monotonic() - started))
                 print(f'Call ended. Resume={leg == "77"} seconds={int(time.monotonic()-started)} '
                       f'requests={len(call.seen)} selected={call.target is not None}', flush=True)
         except Exception:
@@ -96,6 +136,7 @@ class Gate:
                     await send(voice, kind, data)
 
             async def answer(query):
+                began, reply = time.monotonic(), None
                 try:
                     check(paired and peer is self.channel.writer)
                     if mode != 'commands':
@@ -106,6 +147,13 @@ class Gate:
                                                direct=mode == 'direct', words=query.get('quote'),
                                                turn=query.get('turn'), natural=mode == 'natural',
                                                read=query.get('read'))
+                    said = reply
+                    if reply.startswith(('Reply. ', 'Clipped reply. ')):
+                        said = f'(agent reply, {len(reply)} characters)'
+                    self.journal.write(call, event='request', heard=query.get('tool') or query.get('text'),
+                                       second=query.get('quote'), read=query.get('read') is not None,
+                                       line=query.get('line'), answered=said, sent=call.outcome,
+                                       waiting=call.draft is not None, ms=int(1000 * (time.monotonic() - began)))
                     if call.closed:
                         voice.close()
                         return
@@ -120,7 +168,8 @@ class Gate:
                             result['draft'] = draft and dict(key=draft.key, session=draft.session,
                                                              message=draft.message, aloud=draft.aloud())
                         await send(voice, ANSWER, result)
-                except Exception:
+                except Exception as error:
+                    self.journal.write(call, event='failed', error=type(error).__name__, answered=reply is not None)
                     if call.live():
                         voice.close()
 
@@ -136,7 +185,7 @@ class Gate:
                         if mode == 'direct':
                             fields.update(('quote', 'turn'))
                         if mode == 'natural':
-                            fields.update(('quote', 'read', 'turn'))
+                            fields.update(('quote', 'read', 'turn', 'line'))
                         if mode in ('commands', 'hybrid'):
                             fields.add('text')
                         if mode != 'commands':

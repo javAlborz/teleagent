@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
-from dialogue import REASONS, agreed, decode, needs_quote, redirected
+from dialogue import REASONS, agreed, decode, leaving, needs_quote, redirected
 from behavior import Preferences, change
 from inventory import check, encode
 from owner import plain
@@ -57,7 +57,9 @@ class Draft(NamedTuple):
 def named(name, rows):
     """Find sessions by a spoken name. The readback always states which one was found."""
     def flat(text):
-        return re.sub('[^a-z0-9]', '', text.casefold())
+        # "Desk three" is the session called desk3.
+        text = re.sub(r'\b(?:' + '|'.join(WORDS) + r')\b', lambda m: str(WORDS.index(m[0])), text.casefold())
+        return re.sub('[^a-z0-9]', '', text)
 
     short = re.sub(r'\b(?:the|my|agent|session|project|group|one)\b', ' ', name.casefold())
     wanted = [w for w in dict.fromkeys([flat(short), flat(name)]) if len(w) > 2 and flat(short)]
@@ -73,8 +75,21 @@ def named(name, rows):
                  lambda a, b: SequenceMatcher(None, a, b).ratio() >= .8):
         found = [i for i, names in fields.items() if any(test(w, n) for w in wanted for n in names)]
         if found:
-            return found
+            # A session called garden wins over others that only belong to the garden project.
+            own = [i for i in found if flat(rows[i - 1]['label']) in wanted]
+            return own or found
     return []
+
+
+def find(name, rows):
+    """Return (slot, None) for one matching session, or (None, question)."""
+    found = named(name, rows)
+    if len(found) == 1:
+        return found[0], None
+    if found:
+        names = '. '.join(f"Session {i}, {rows[i - 1]['label']}" for i in found[:5])
+        return None, f'More than one session matches. {names}. Which number?'
+    return None, 'I could not find that session. Which number should get it?'
 
 
 def digest(value):
@@ -288,14 +303,7 @@ class Call:
             if slot > len(rows) or rows[slot - 1] is None:
                 slot, reply = None, f'Session {word} is not available. Which session should get it?'
         elif word != 'unknown':
-            found = named(to, rows)
-            if len(found) == 1:
-                slot = found[0]
-            elif found:
-                names = '. '.join(f"Session {i}, {rows[i - 1]['label']}" for i in found[:5])
-                reply = f'More than one session matches. {names}. Which number?'
-            else:
-                reply = 'I could not find that session. Which number should get it?'
+            slot, reply = find(to, rows)
         row = rows[slot - 1] if slot else None
         earlier = self.ledger.earlier(self.thread, row['target'], message) if row else []
         if 'outcome_unknown' in earlier:
@@ -320,6 +328,10 @@ class Call:
             other = redirected(arg)
             if other and re.fullmatch(NUMBER, other) and number(other) != draft.session:
                 action, arg = 'recipient', str(number(other))
+        if action == 'hangup' and not leaving(arg):
+            if not draft:
+                return 'Say goodbye to end the call.', None
+            action, arg = 'clarify', 'unclear'
         if action == 'recipient':
             return (await self.propose(arg, draft.message, draft) if draft
                     else 'Nothing is waiting to be sent.'), None
@@ -341,7 +353,8 @@ class Call:
             yes = action == 'confirm' and approves(arg, draft.session)
             if action == 'confirm' and draft.session and not yes:
                 return 'Say yes to send it, no to drop it, or tell me what to change.', None
-            if yes and draft.session and not (type(words) is str and approves(words, draft.session)):
+            if yes and draft.session and read == draft.key and not (
+                    type(words) is str and approves(words, draft.session)):
                 # The second listen, which never saw the draft, did not hear the same agreement.
                 return 'I am not sure I heard a yes. Say yes to send it or no to drop it.', None
             # Agreement counts only for the draft that was read out completely and exactly.
@@ -451,6 +464,11 @@ class Call:
                 return self.present(names or ['No matching windows.'])
             rows = await self.lookup()
             check(self.live())
+            if type(slot) is str:
+                slot, question = find(slot, rows)
+                if slot is None:
+                    return question.replace('Which number should get it?', 'Say list sessions to hear the names.').replace(
+                        'Which number?', 'Ask again with the number.')
             if action == 'current':
                 for i, row in enumerate(rows, 1):
                     if row and row['target'] == self.target:

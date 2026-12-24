@@ -224,7 +224,8 @@ Resume with 77. A new call on 7 gets fresh numbers.
 
 A TCP readiness check does not reserve the voice slot. The controller
 logs duration, request count, whether this was a resume and whether a
-selection exists. These fields contain no session labels or speech.
+selection exists. These fields contain no session labels or speech. The
+separate [call journal](#call-journal) does, and stays on the state volume.
 An ended call does not establish that the handset heard a response.
 
 ### Live presentation settings
@@ -378,6 +379,8 @@ With `natural`, address an agent the way you would a colleague.
 | “Yes, but don't push” or “also update the docs” | Changes the message and reads it again. |
 | “Ask the infrastructure one to look into it” | Finds the session by name. Asks which one if several match. |
 | “Cancel” | Drops the draft. |
+| “What did garden say?” or “select garden” | Reads or selects the session with that name. |
+| “Goodbye” | Ends the call. Other sounds do not. |
 
 Browsing, reading, settings and receipts take one pass and no confirmation.
 The controller resolves the recipient from its own numbered list. It holds
@@ -399,6 +402,27 @@ You can repeat an instruction whose earlier receipt is known. An uncertain
 one is never offered again. This question catches mishearing. It is not an
 approval and does not change what the agent may do. Mishearing remains
 possible, so check the receipt. To go back, set `direct` between calls.
+
+#### Speakerphones
+
+A speakerphone returns the phone's own voice. While it speaks and for one
+second after, the `natural` profile passes on only sound clearly louder than
+that echo, so the phone does not interrupt itself. You can still talk over
+it. With a very loud speaker, wait for the end of the sentence.
+
+#### Call journal
+
+The controller writes one line per request to `/state/calls/YYYY-MM-DD.jsonl`.
+It holds the time, the chosen function with the words it heard, the second
+listen, whether the readback finished, the phone's answer and how long that
+took. It holds session names and drafts, so treat it as private. It holds no
+audio. For an agent's reply it holds only the length. Files are readable by
+the controller only and are deleted after seven days. A write failure never
+affects a call. To read today's calls:
+
+```bash
+kubectl -n teleagent exec deploy/controller -- sh -c 'cat /state/calls/*.jsonl'
+```
 
 #### Recovery and release scope
 

@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 from pathlib import Path
+import re
 import runpy
 import secrets
 import tempfile
@@ -559,4 +560,13 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         writer.close()
                         await writer.wait_closed()
+        rows = [json.loads(l) for p in (self.root / 'calls').glob('*.jsonl') for l in p.read_text().splitlines()]
+        self.assertEqual([r['leg'] for r in rows if r['event'] == 'start'], ['7', '77'])
+        self.assertEqual(sum(r['event'] == 'end' for r in rows), 2)
+        answers = [r['answered'] for r in rows if r['event'] == 'request']
+        self.assertTrue(answers)
+        # What an agent wrote is never copied into the journal.
+        self.assertFalse([a for a in answers if a.startswith(('Reply. ', 'Clipped reply. '))])
+        self.assertEqual(any('Reply. ' in p or 'Clipped reply. ' in p for p in prompts),
+                         any(re.fullmatch(r'\(agent reply, \d+ characters\)', a) for a in answers))
         return prompts, gate

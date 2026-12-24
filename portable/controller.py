@@ -105,7 +105,7 @@ async def main():
     async with await Server().start('0.0.0.0', 9443) as server, \
             await asyncio.start_server(gate.client, '0.0.0.0', 9091, backlog=4) as media, \
             await gate.channel.listen(STATE) as relay:
-        await asyncio.gather(server.serve_forever(), media.serve_forever(), relay.serve_forever())
+        await asyncio.gather(server.serve_forever(), media.serve_forever(), relay.serve_forever(), gate.journal.keep())
 
 
 if __name__ == '__main__':

@@ -1,13 +1,20 @@
 """Drafts, spoken agreement and readback. Synthetic peers only, never a provider or agent."""
 import base64
 import json
+import math
+import os
+from pathlib import Path
 import re
+import struct
+import tempfile
+import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
 import dialogue
 import test_sessions
 import voice
+from media import Journal
 from phone import Call, named
 
 
@@ -122,6 +129,36 @@ class Drafts(test_sessions.RelayTests):
         self.assertEqual(named('the garden one', rows), [1, 2])
         self.assertEqual(named('yard project', rows), [1, 2])
         self.assertEqual(named('the', rows), [])
+
+    async def test_reading_and_selecting_by_name(self):
+        self.fixture.labels = ['desk3', 'deskC', 'mrktQA', 'colorpicker', 'garden']
+        for name, label in (('desk three', 'desk3'), ('Desk 3', 'desk3'), ('desk C', 'deskC'),
+                            ('market QA', 'mrktQA'), ('color picker', 'colorpicker'), ('5', 'garden')):
+            self.assertEqual(await self.say(('select_session', {'session': name})), 'Selected ' + label)
+        self.assertTrue((await self.say(('read_reply', {'session': 'garden', 'which': 'last'}))).startswith('Reply. '))
+        selected = self.call.target
+        reply = await self.say(('read_reply', {'session': 'desk', 'which': 'last'}))
+        self.assertIn('More than one session matches. Session 1, desk3. Session 2, deskC.', reply)
+        self.assertIn('could not find', await self.say(('select_session', {'session': 'kitchen'})))
+        self.assertEqual(self.call.target, selected)
+        self.assertFalse(self.fixture.sent)
+        # The older profiles still take numbers only.
+        with self.assertRaises(ValueError):
+            dialogue.decode('read_reply', '{"session":"garden","which":"last"}')
+
+    async def test_only_a_farewell_ends_the_call(self):
+        for heard in ('Uh.', 'Yes.', 'By the way', "Don't hang up yet.", 'Wait, not goodbye', 'Session three.'):
+            self.assertEqual(await self.say(('hang_up', {'heard': heard})), 'Say goodbye to end the call.')
+            self.assertTrue(self.call.live(), heard)
+        for heard in ('Goodbye.', 'Good bye', 'Okay, bye.', "That's all, thanks.", 'You can hang up now.',
+                      "I'm done.", 'End the call.', 'Talk to you later.'):
+            self.assertTrue(dialogue.leaving(heard), heard)
+        await self.say(ask('2', 'Run the tests'))
+        self.assertIn('Say yes to send it', await self.say(('hang_up', {'heard': 'Uh.'})))
+        self.assertIsNotNone(self.call.draft)
+        await self.say(('hang_up', {'heard': 'Goodbye.'}))
+        self.assertTrue(self.call.closed)
+        self.assertFalse(self.fixture.sent)
 
     async def test_missing_recipient_keeps_the_message(self):
         self.fixture.labels = ['garden-api', 'garden-web']
@@ -310,7 +347,81 @@ class Speech(unittest.IsolatedAsyncioTestCase):
                 continue
             asked = gate.await_args.args[2]
             self.assertEqual((asked['quote'], asked['read']), (quote, 'k'))
-            self.assertEqual(set(asked), {'item', 'tool', 'turn', 'read', 'quote'})
+            self.assertEqual(set(asked), {'item', 'tool', 'turn', 'read', 'quote', 'line'})
+            self.assertEqual(set(asked['line']), {'cuts', 'missed', 'echo'})
+
+    @staticmethod
+    def tone(level, frames, start=0):
+        """Speech-like 20 ms frames whose loudness rises and falls like syllables."""
+        return [struct.pack('<160h', *(int(level * (.25 + .75 * abs(math.sin((n + start) / 6)))
+                                           * math.sin((160 * n + i) * .35)) for i in range(160)))
+                for n in range(frames)]
+
+    def line(self, gain, caller=(), at=200, delay=10):
+        """Play four seconds of speech into a line with echo. Return caller audio passed while it played."""
+        guard, spoken, passed = voice.Echo(), self.tone(9000, 300), []
+        for n, block in enumerate(spoken):
+            guard.playing(block)
+            echo = voice.audioop.mul(spoken[n - delay], 2, gain) if n >= delay else bytes(320)
+            mine = caller[n - at] if at <= n < at + len(caller) else bytes(320)
+            heard = guard.hear(voice.audioop.add(echo, mine, 2))
+            passed.append(voice.audioop.rms(heard, 2) if heard else 0)
+        return passed
+
+    def test_the_phone_does_not_hear_itself(self):
+        for gain in (0, .01, .03, .1, .3, .6):
+            self.assertFalse(any(self.line(gain)), gain)
+
+    def test_the_caller_can_talk_over_the_phone(self):
+        for gain in (0, .03, .1):
+            for level in (9000, 4500):
+                passed = self.line(gain, self.tone(level, 60, start=9))
+                self.assertFalse(any(passed[:200]), (gain, level))
+                self.assertGreater(sum(p > 0 for p in passed[200:260]), 45, (gain, level))
+
+    def test_audio_is_untouched_while_the_phone_is_silent(self):
+        guard = voice.Echo()
+        for block in self.tone(300, 80):
+            guard.playing()
+            self.assertEqual(guard.hear(block), block)
+
+    def test_a_louder_echo_is_learned(self):
+        guard, spoken, opened = voice.Echo(), self.tone(9000, 400), []
+        for turn in range(4):
+            # The caller switches to loudspeaker after the first sentence.
+            gain = .01 if turn == 0 else .3
+            stop = None
+            for n in range(400):
+                block = spoken[n] if stop is None or n < stop else bytes(320)
+                guard.playing(block)
+                heard = guard.hear(voice.audioop.mul(spoken[n - 10], 2, gain)
+                                   if n >= 10 and (stop is None or n < stop + 10) else bytes(320))
+                if stop is None and voice.audioop.rms(heard, 2) > 100:
+                    stop = n + 15
+            for _ in range(60):
+                guard.playing()
+                guard.hear(bytes(320))
+            opened.append(stop is not None)
+        self.assertEqual(opened, [False, True, False, False])
+
+    def test_journal_is_private_and_short_lived(self):
+        class Fake:
+            identity = 'a' * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / 'calls')
+            journal.write(Fake, event='request', heard='x')
+            path, = (Path(tmp) / 'calls').iterdir()
+            self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
+            self.assertEqual(json.loads(path.read_text())['heard'], 'x')
+            for days, kept in ((9, False), (7, False), (6, True)):
+                old = path.with_name(time.strftime('%Y-%m-%d.jsonl', time.gmtime(time.time() - days * 86400)))
+                old.write_text('{}')
+                journal.prune()
+                self.assertEqual(old.exists(), kept)
+            # A full disk or bad path must not end the call.
+            blocked = Path(tmp) / 'file'
+            blocked.write_text('')
+            Journal(blocked).write(Fake, event='request')
 
     async def test_a_long_result_does_not_end_the_call(self):
         for mode in ('direct', 'natural'):
