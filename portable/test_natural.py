@@ -1,4 +1,5 @@
 """Drafts, spoken agreement and readback. Synthetic peers only, never a provider or agent."""
+import asyncio
 import base64
 import json
 import math
@@ -15,7 +16,7 @@ import dialogue
 import test_sessions
 import voice
 from media import Journal
-from phone import Call, named
+from phone import Call, brief, named, spoken
 
 
 def ask(to, message, heard='Tell them.'):
@@ -51,7 +52,7 @@ class Drafts(test_sessions.RelayTests):
         self.assertEqual(reply, 'To session 2, billing-api: Run the tests, but do not deploy. Shall I send it?')
         self.assertNotIn('prepare', self.fixture.routes)
         reply = await self.say(answer('Yes.'))
-        self.assertIn('Sent to session 2. Accepted', reply)
+        self.assertEqual(reply, 'Sent to session 2. I will read its messages as they arrive.')
         self.assertTrue(self.call.outcome)
         self.assertEqual(self.fixture.sent, ['Run the tests, but do not deploy'])
         # One agreement sends one instruction.
@@ -135,7 +136,7 @@ class Drafts(test_sessions.RelayTests):
         for name, label in (('desk three', 'desk3'), ('Desk 3', 'desk3'), ('desk C', 'deskC'),
                             ('market QA', 'mrktQA'), ('color picker', 'colorpicker'), ('5', 'garden')):
             self.assertEqual(await self.say(('select_session', {'session': name})), 'Selected ' + label)
-        self.assertTrue((await self.say(('read_reply', {'session': 'garden', 'which': 'last'}))).startswith('Reply. '))
+        self.assertEqual(await self.say(('read_reply', {'session': 'garden', 'which': 'last'})), 'garden says: example.')
         selected = self.call.target
         reply = await self.say(('read_reply', {'session': 'desk', 'which': 'last'}))
         self.assertIn('More than one session matches. Session 1, desk3. Session 2, deskC.', reply)
@@ -247,11 +248,183 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('too long', await self.say(ask('2', 'a ' * 201 + 'b')))
         await self.say(('settings', {'option': 'names'}))
         self.assertIn('Saved', await self.say(('settings', {'option': 'keep'})))
-        self.assertIn('One session', await self.say(('clarify', {'reason': 'several'})))
+        self.assertIn('One session', await self.say(('clarify', {'reason': 'several', 'heard': 'Both.'})))
         self.assertNotIn('prepare', self.fixture.routes)
 
 
+    async def read(self, which='last', session='selected'):
+        return await self.say(('read_reply', dict(session=session, which=which)))
+
+    async def test_long_replies_start_short(self):
+        self.fixture.reply = ' '.join(f'Sentence {n} has five words.' for n in range(30))
+        reply = await self.read(session='3')
+        self.assertTrue(reply.startswith('garden says: Sentence 0 has'))
+        self.assertTrue(reply.endswith('Sentence 11 has five words. There is more. Say read the rest.'))
+        self.assertTrue(self.call.quoting)
+        # The rest belongs to what was heard, not to the selection.
+        await self.say(('select_session', {'session': '1'}))
+        reply = await self.read('rest')
+        self.assertTrue(reply.startswith('garden continues: Sentence 12 has') and reply.endswith('Sentence 29 has five words.'))
+        self.assertTrue((await self.read('rest')).startswith('homelab-infra says: Sentence 0 '))
+        reply = await self.read('full', '3')
+        self.assertIn('Sentence 0 ', reply)
+        self.assertIn('Sentence 29 ', reply)
+        self.fixture.clipped = True
+        self.assertIn('The end is missing', await self.read('full'))
+        self.assertIn('said before that: ', await self.read('previous'))
+        self.fixture.reply = None
+        self.assertIn('no recent message from garden', await self.read())
+        self.assertFalse(self.call.quoting)
+        self.fixture.labels[2] = 'renamed'
+        self.assertNotIn('says', await self.read())
+
+    async def news(self, *steps):
+        """Set the reply before each look at the followed session. Return what would be spoken."""
+        heard = []
+        for text in steps:
+            self.fixture.reply = text
+            watch, = self.call.watches.values()
+            heard.append(await self.call.poll(watch))
+        return heard
+
+    async def test_new_messages_are_read_when_they_arrive(self):
+        old = 'This was here before the call and it is rather longer than fifteen words, so it is not repeated.'
+        self.fixture.reply = old
+        await self.say(ask('3', 'Run the tests.'))
+        self.assertIn('Sent to session 3', await self.say(answer('Yes.')))
+        self.assertEqual(await self.news(old, old), [None, None])
+        self.assertEqual(await self.read(), 'No new message from garden yet. I will read it when it arrives.')
+        # A message counts once it stops changing. An empty view is only a busy agent.
+        self.assertEqual(await self.news('Look', 'Looking.', 'Looking.', 'Looking.', None, 'Looking.'),
+                         [None, None, 'New message from session 3. garden says: Looking.', None, None, None])
+        self.assertEqual(await self.read(), 'garden says: Looking.')
+        self.assertEqual((await self.news('All passed.', 'All passed.'))[1],
+                         'New message from session 3. garden says: All passed.')
+        self.assertEqual(self.fixture.sent, ['Run the tests.'])
+        # It answered the first instruction just before the second one went out.
+        self.fixture.reply = 'Pushed.'
+        await self.say(ask('3', 'Stop.'))
+        self.assertIn('Sent to session 3', await self.say(answer('Yes.')))
+        self.assertEqual((await self.news('Pushed.', 'Pushed.'))[1], 'New message from session 3. garden says: Pushed.')
+
+    async def test_a_first_message_from_a_busy_session_is_new(self):
+        self.fixture.reply = None
+        self.assertIn('as they arrive', await self.read('next', '3'))
+        self.assertEqual(await self.news(None, None, 'Done.', 'Done.'),
+                         [None, None, None, 'New message from session 3. garden says: Done.'])
+
+    async def test_the_same_short_answer_is_not_hidden(self):
+        self.fixture.reply = 'Done.'
+        self.assertIn('as they arrive', await self.read('next', '3'))
+        await self.news('Done.')
+        self.assertEqual(await self.read(), 'garden still says: Done.')
+        self.assertTrue(self.call.quoting)
+        # Asked for first, so it is not announced again.
+        self.fixture.reply = 'Green.'
+        self.assertEqual(await self.read(), 'garden says: Green.')
+        self.assertEqual(await self.news('Green.', 'Green.'), [None, None])
+
+    async def test_several_sessions_are_followed_and_failures_back_off(self):
+        for session in ('2', '3'):
+            await self.read('next', session)
+        self.assertEqual([w['slot'] for w in self.call.watches.values()], [2, 3])
+        watch = self.call.watches[self.call.target]
+        with patch.object(self.channel, 'request', AsyncMock(side_effect=ConnectionError)):
+            with self.assertRaises(ConnectionError):
+                await self.call.poll(watch)
+        self.assertGreater(watch['due'] - time.monotonic(), 10)
+        self.assertIsNone(watch['seen'])
+
+    async def test_unclear_twice_gives_examples(self):
+        unclear = ('clarify', {'reason': 'unclear', 'heard': 'Mumble.'})
+        self.assertIn('did not catch that. Please say it again', await self.say(unclear))
+        self.assertIn('You can say read the reply', await self.say(unclear))
+        await self.say(('list_sessions', {}))
+        self.assertIn('Please say it again', await self.say(unclear))
+        with self.assertRaises(ValueError):
+            dialogue.decode('clarify', '{"reason":"unclear"}', True)
+
+    async def test_sessions_without_a_group_are_listed_plainly(self):
+        self.assertIn('Session 1 codex homelab-infra in Garden\n', await self.say(('list_sessions', {})))
+        rpc = self.fixture.rpc
+
+        async def ungrouped(route, body=None):
+            result = await rpc(route, body)
+            return dict(result, groups=[]) if route == 'context' else result
+        self.agent.rpc = ungrouped
+        reply = await self.say(('list_sessions', {}))
+        self.assertIn('Session 1 codex homelab-infra', reply)
+        self.assertNotRegex(reply, 'group| in ')
+
+
 class Speech(unittest.IsolatedAsyncioTestCase):
+    def test_written_replies_become_speech(self):
+        text = ('## Result\n\n- **Fixed** the `parser`\n- See [the notes](https://example.com/a)\n'
+                '1. Keep it\n2) Drop it?\n\n| Name | State |\n|---|---|\n| api | ok |\n'
+                'Open https://example.com/x/y?z=1 now.\n```sh\nmake test\n```\nDone')
+        self.assertEqual(spoken(text), (
+            'Result. Fixed the parser. See the notes. 1: Keep it. 2: Drop it? Name, State. api, ok. '
+            'Open a link to example.com now. There is a code block here. Done.'))
+        self.assertIn('now. make test. Done.', spoken(text, full=True))
+        # A name or number is never altered.
+        for plain in ('Do not deploy version 2.1.', 'Set my_var to -3.', 'Use a*b*c.', '5 of 7 passed.'):
+            self.assertEqual(spoken(plain), plain)
+
+    def test_the_start_of_a_reply_is_whole_sentences(self):
+        self.assertEqual(brief('One. Two.'), ('One. Two.', ''))
+        text = ' '.join(['Do not deploy version 2.1 before noon.'] * 20)
+        start, rest = brief(text)
+        self.assertEqual((start + ' ' + rest, len(start.split()), start[-1]), (text, 56, '.'))
+        start, rest = brief('word ' * 300 + 'end.')
+        self.assertEqual((len(start.split()), len(rest.split())), (60, 241))
+        # A short tail is read along.
+        text = 'One two three four five. ' * 12 + 'And that is all.'
+        self.assertEqual(brief(text), (text, ''))
+
+    async def test_news_waits_for_silence(self):
+        output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
+        told = lambda: [json.loads(c.args[0])['response']['instructions'] for c in ws.send.await_args_list]
+        real = asyncio.sleep
+        with patch.object(voice.asyncio, 'sleep', lambda _: real(0)):
+            async def turns(count=40):
+                for _ in range(count):
+                    await real(0)
+            task = asyncio.create_task(output.deliver(ws))
+            for busy in ('speaking', 'pending', 'committed', 'audio', 'talking', 'draft'):
+                before = getattr(output, busy)
+                setattr(output, busy, True)
+                await turns(5)
+                await output.answer(ws, dict(news=f'New message from session 2. garden says: {busy}.', session=2))
+                await turns()
+                self.assertFalse(told(), busy)
+                setattr(output, busy, before)
+            await output.answer(ws, dict(news='New message from session 3. api says: Done.', session=3))
+            await turns()
+            # Only the latest message of each session, one at a time.
+            self.assertEqual(len(told()), 1)
+            self.assertIn('garden says: draft.', told()[0])
+            output.talking = False
+            await turns()
+            self.assertIn('api says: Done.', told()[1])
+            # Talked over at once, so it is read again. Later on, it is not.
+            for played, again in ((800, 1), (9000, 0)):
+                output.played = played
+
+                async def stream():
+                    yield json.dumps(dict(type='input_audio_buffer.speech_started'))
+                ws.__aiter__ = lambda _: stream()
+                await output.events(ws)
+                self.assertEqual(len(output.news), again)
+                output.speaking = False
+                await turns()
+                self.assertEqual(len(told()), 3)
+            # The caller asked for it before it was announced.
+            await output.answer(ws, dict(news='New message from session 3. api says: Bye.', session=3))
+            output.pending, output.interrupted = 'a', False
+            await output.answer(ws, dict(item='a', reply='api says: Bye.', selected=True))
+            self.assertFalse(output.news)
+            task.cancel()
+
     def test_agreement(self):
         for heard in ('Yes.', 'Yeah', 'Yep, send it.', 'Go ahead.', 'Okay, go for it.', 'Yes please', 'Sure, do it.',
                       'That’s right, send it.', 'Sounds good, send that.', 'Uh-huh.', 'Please do.',

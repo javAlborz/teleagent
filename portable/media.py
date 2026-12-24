@@ -64,17 +64,23 @@ class Gate:
         self.ledger.stop()
         if self.active:
             self.active.closed = True
-        if self.mode == 'realtime' and self.channel.writer:
+        if self.mode == 'realtime':
             # Even a complete local lock does not prove that native agents stopped.
-            try:
-                result = await self.channel.request({
-                    'action': 'panic', 'operation': 'job_' + secrets.token_hex(32)
-                }, lambda: not self.ledger.unlocked())
-                if result.get('state') == 'locked' and result.get('deliveryQuiesced') is True:
-                    print('Phone and broker locked. Native agents may still be running.', flush=True)
-                    return
-            except Exception:
-                pass
+            # A request in progress can hold the link or drop it. Keep trying until the broker answers.
+            result, until = {}, time.monotonic() + 25
+            while not result and time.monotonic() < until:
+                if self.channel.writer and not self.channel.busy:
+                    try:
+                        result = await self.channel.request({
+                            'action': 'panic', 'operation': 'job_' + secrets.token_hex(32)
+                        }, lambda: not self.ledger.unlocked())
+                        continue
+                    except Exception:
+                        pass
+                await asyncio.sleep(.1)
+            if result.get('state') == 'locked' and result.get('deliveryQuiesced') is True:
+                print('Phone and broker locked. Native agents may still be running.', flush=True)
+                return
         print('PARTIAL: phone locked, remote delivery not confirmed quiescent', flush=True)
 
     async def client(self, reader, writer):
@@ -112,6 +118,7 @@ class Gate:
         source, voice = await asyncio.wait_for(asyncio.open_connection('voice', 9092), 5)
         tasks = set()
         pending = set()
+        follower = set()
         paired = (self.mode == 'realtime' and self.channel.writer is not None
                   and (self.channel.state / 'bound').exists())
         peer = self.channel.writer
@@ -143,13 +150,12 @@ class Gate:
                         check(type(query['tool']) is dict)
                     if mode in ('commands', 'hybrid'):
                         check(type(query['text']) is str)
-                    reply = await call.respond(query['item'], query.get('text'), tool=query.get('tool'),
-                                               direct=mode == 'direct', words=query.get('quote'),
-                                               turn=query.get('turn'), natural=mode == 'natural',
-                                               read=query.get('read'))
-                    said = reply
-                    if reply.startswith(('Reply. ', 'Clipped reply. ')):
-                        said = f'(agent reply, {len(reply)} characters)'
+                    async with call.line:
+                        reply = await call.respond(query['item'], query.get('text'), tool=query.get('tool'),
+                                                   direct=mode == 'direct', words=query.get('quote'),
+                                                   turn=query.get('turn'), natural=mode == 'natural',
+                                                   read=query.get('read'))
+                    said = f'(agent reply, {len(reply)} characters)' if call.quoting else reply
                     self.journal.write(call, event='request', heard=query.get('tool') or query.get('text'),
                                        second=query.get('quote'), read=query.get('read') is not None,
                                        line=query.get('line'), answered=said, sent=call.outcome,
@@ -172,6 +178,22 @@ class Gate:
                     self.journal.write(call, event='failed', error=type(error).__name__, answered=reply is not None)
                     if call.live():
                         voice.close()
+
+            async def follow():
+                """Read out new messages from the sessions the caller is waiting for."""
+                while call.live():
+                    await asyncio.sleep(.25)
+                    for watch in list(call.watches.values()):
+                        if call.draft or pending or time.monotonic() < watch['due']:
+                            continue
+                        try:
+                            async with call.line:
+                                news = await call.poll(watch)
+                        except Exception:
+                            continue
+                        if news:
+                            self.journal.write(call, event='news', answered=f'(agent reply, {len(news)} characters)')
+                            await send(voice, ANSWER, {'news': news, 'session': watch['slot']})
 
             async def outgoing():
                 while call.live():
@@ -199,10 +221,12 @@ class Gate:
                         await send(handset, kind, data)
 
             tasks = {asyncio.create_task(incoming()), asyncio.create_task(outgoing())}
+            if paired and mode == 'natural':
+                follower.add(asyncio.create_task(follow()))
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             call.closed = True
-            for task in tasks | pending:
+            for task in tasks | pending | follower:
                 task.cancel()
-            await asyncio.gather(*(tasks | pending), return_exceptions=True)
+            await asyncio.gather(*(tasks | pending | follower), return_exceptions=True)
             voice.close()
