@@ -20,6 +20,7 @@ from frames import frame, send
 from inventory import check
 from owner import Owner, validate_request
 exec(FIXTURE)
+voice.SESSION['audio']['input'].update(job.get('input') or {})
 
 WORST = job.get('worst', 0.10)
 held, log, began = collections.deque(), [], time.monotonic()
@@ -80,6 +81,9 @@ class Handset:
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
         self.queue, self.last, self.heard, self.closed = bytearray(), None, 0, False
+        # A speakerphone feeds the phone's own voice back, late and quieter.
+        self.echo = collections.deque([bytes(320)] * int(job.get('echo_ms', 200) / 20))
+        self.fresh = collections.deque()
 
     async def listen(self):
         try:
@@ -89,6 +93,8 @@ class Handset:
                     if self.last is None or time.monotonic() - self.last > 0.6:
                         note('phone starts talking')
                     self.last, self.heard = time.monotonic(), self.heard + 1
+                    if job.get('echo'):
+                        self.fresh.append(audioop.mul(data, 2, job['echo']))
         except (asyncio.IncompleteReadError, ConnectionError):
             self.closed = True
             note('call closed')
@@ -97,7 +103,11 @@ class Handset:
         due = time.monotonic()
         while True:
             block, self.queue = bytes(self.queue[:320]), self.queue[320:]
-            await send(self.writer, 0x10, block.ljust(320, b'\0'))
+            block = block.ljust(320, b'\0')
+            if job.get('echo'):
+                self.echo.append(self.fresh.popleft() if self.fresh else bytes(320))
+                block = audioop.add(block, self.echo.popleft(), 2)
+            await send(self.writer, 0x10, block)
             due += .020
             await asyncio.sleep(max(0, due - time.monotonic()))
 
@@ -114,7 +124,7 @@ class Handset:
         else:
             async with asyncio.timeout(45):
                 while not self.closed and (self.last is None or self.heard == before
-                                           or time.monotonic() - self.last < 1.1):
+                                           or time.monotonic() - self.last < job.get('wait', 1.1)):
                     await asyncio.sleep(.02)
         if 'clip' in action and not self.closed:
             note('caller', says=action['says'])

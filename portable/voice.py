@@ -2,6 +2,7 @@
 import asyncio
 import audioop
 import base64
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -48,9 +49,78 @@ async def receive_audio(reader, callback, answer=None):
         await callback(pcm)
 
 
+class Echo:
+    """Keep the phone from hearing itself. The caller can still talk over it.
+
+    A speakerphone returns the phone's own voice late and quieter. Left in, it interrupts every
+    sentence, so no readback finishes. While the phone speaks and for one second after, caller
+    audio passes only when it is clearly louder than the echo this line has shown so far.
+    """
+    def __init__(self):
+        self.played = deque([0] * 50, maxlen=50)
+        self.ratios = deque(maxlen=100)
+        self.early = deque(maxlen=30)
+        self.score = self.quiet = self.suspect = 0
+        self.open = False
+
+    def playing(self, pcm=b''):
+        self.played.append(audioop.rms(pcm, 2))
+
+    def leak(self):
+        """Highest echo in the last two seconds of playback. The newest half second may be the caller."""
+        settled = list(self.ratios)[:-25]
+        return max(settled) if len(settled) >= 50 else .5
+
+    def hear(self, pcm):
+        """Return the audio to pass on for one caller frame."""
+        reference = max(self.played)
+        if reference < 100:
+            # Nothing was played lately. Include the start of speech that was still being judged.
+            start = self.onset() if self.score else b''
+            if self.open and self.quiet >= 25:
+                self.learn()
+            self.early.clear()
+            self.score, self.quiet, self.open = 0, 0, False
+            return start + pcm
+        level = audioop.rms(pcm, 2)
+        expected = 1.6 * self.leak() * reference
+        loud = level > max(160, expected)
+        if self.open:
+            # In a pause an audible echo would be heard as the caller's next words.
+            self.quiet = 0 if loud else self.quiet + 1
+            self.suspect = max(self.suspect, min(1, level / reference))
+            if self.quiet == 40:
+                self.learn()
+                self.open = False
+            return pcm if self.quiet < 8 or expected < 160 else bytes(len(pcm))
+        self.early.append((pcm, loud))
+        self.ratios.append(min(1, level / reference))
+        self.score = max(0, self.score + (2 if loud else -1))
+        if self.score < 8:
+            return bytes(len(pcm))
+        self.suspect = min(1, level / reference)
+        for _ in range(min(25, len(self.ratios))):
+            self.ratios.pop()
+        start = self.onset()
+        self.early.clear()
+        self.open, self.score, self.quiet = True, 0, 0
+        return start
+
+    def learn(self):
+        """It stopped when the phone did, so it may have been echo. Be stricter for two seconds of speech."""
+        self.ratios.extend([self.suspect] * 75)
+
+    def onset(self):
+        """The caller's first loud frame, what followed, and a little before it for a soft consonant."""
+        first = next((i for i, (_, loud) in enumerate(self.early) if loud and i >= len(self.early) - 15), 0)
+        return b''.join(pcm for pcm, _ in list(self.early)[max(0, first - 8):])
+
+
 class Output:
     def __init__(self, gate=None, start=None):
         self.gate = gate
+        self.echo = Echo()
+        self.cuts = self.missed = 0
         self.start = start or {}
         self.paired = self.start.get('paired') is True
         self.committed = None
@@ -144,6 +214,7 @@ class Output:
             return
         self.committed = None
         if value is None:
+            self.missed += 1
             await self.speak(ws, 'I could not understand that. Please repeat.')
             return
         if len(json.dumps(self.parts).encode()) > 24000:
@@ -151,6 +222,10 @@ class Output:
             return
         self.pending = item
         self.interrupted = False
+        if self.mode == 'natural':
+            # For the local call log. How the line behaved since the last request.
+            self.parts['line'] = dict(cuts=self.cuts, missed=self.missed, echo=round(self.echo.leak(), 3))
+            self.cuts = self.missed = 0
         await send(self.gate, ASK, {'item': item, **self.parts})
 
     async def events(self, ws):
@@ -168,6 +243,7 @@ class Output:
                 self.serial += 1
                 self.render = None
                 self.committed = None
+                self.cuts += bool(self.audio)
                 self.audio.clear()
                 if self.item:
                     await ws.send(json.dumps({'type': 'conversation.item.truncate',
@@ -262,9 +338,13 @@ class Output:
                 block = self.audio[:160]
                 del self.audio[:160]
                 self.played += len(block)
-                await send_audio(writer, audioop.ulaw2lin(block.ljust(160, b'\xff'), 2))
+                pcm = audioop.ulaw2lin(block.ljust(160, b'\xff'), 2)
+                self.echo.playing(pcm)
+                await send_audio(writer, pcm)
                 if not self.audio:
                     self.settle()
+            else:
+                self.echo.playing()
             await asyncio.sleep(.020)
 
 
@@ -288,12 +368,14 @@ async def realtime(reader, writer, start=None):
                 'prompt': 'Teleagent. Vocabulary: session, sessions, tell, windows, waiting, reply, '
                           'settings, agents. Preserve negations and numbers.'}
         await ws.send(json.dumps({'type': 'session.update', 'session': session}))
+        output = Output(writer, start)
 
         async def append(pcm):
+            if output.mode == 'natural':
+                pcm = output.echo.hear(pcm)
             await ws.send(json.dumps({'type': 'input_audio_buffer.append',
                                       'audio': base64.b64encode(audioop.lin2ulaw(pcm, 2)).decode()}))
 
-        output = Output(writer, start)
         tasks = [asyncio.create_task(task) for task in (
             output.events(ws), receive_audio(reader, append, lambda data: output.answer(ws, data)),
             output.play(writer))]

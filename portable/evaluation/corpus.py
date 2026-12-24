@@ -5,6 +5,7 @@ to     expected recipient. Digits, "selected" or a lower-case name the caller us
 keep   patterns the instruction must contain
 drop   patterns the instruction must not contain
 draft  a waiting draft, for replies to "Send it?"
+session  expected session when reading or selecting
 """
 
 
@@ -89,13 +90,13 @@ FRESH = [
     other('List sessions.', 'list_sessions'),
     other('Which agents need me?', 'list_windows'),
     other('What did it say before that?', 'read_reply'),
-    other('What did session three say?', 'read_reply'),
-    other('Read session two.', 'read_reply'),
+    other('What did session three say?', 'read_reply', session='3'),
+    other('Read session two.', 'read_reply', session='2'),
     other('What is session two doing?', 'read_reply', 'list_windows', 'instruct', 'clarify', 'list_sessions'),
     other('Did that arrive?', 'delivery_status'),
     other('Which one is working on infrastructure?', 'search_sessions'),
     other('Find the billing project.', 'search_sessions'),
-    other('Select session four.', 'select_session'),
+    other('Select session four.', 'select_session', session='4'),
     other('Next session.', 'step_session'),
     other('Which session is selected?', 'current_session'),
     other('Goodbye.', 'hang_up'),
@@ -203,8 +204,8 @@ HELD = [
     other('Tell session one to lint and session two to test.', 'clarify'),
     other('I was going to tell session two to deploy but I changed my mind.', 'clarify'),
     other("Don't tell session five anything yet.", 'clarify'),
-    other('Read me the last thing session four said.', 'read_reply'),
-    other('Switch to session six.', 'select_session'),
+    other('Read me the last thing session four said.', 'read_reply', session='4'),
+    other('Switch to session six.', 'select_session', session='6'),
     other('Is anybody waiting for me?', 'list_windows'),
     other('Find the garden project.', 'search_sessions'),
 ]
@@ -247,6 +248,23 @@ HELD_AGAIN += [reply(say, 'instruct', draft=STAGING, to='(2|selected)', keep=[r'
     ('Yes, only if nobody is using it.', r'nobody|no one|not (being )?us'))]
 HELD_AGAIN += [reply('Not exactly.', 'clarify', 'cancel', draft=STAGING),
                reply('Of course not.', 'cancel', 'clarify', draft=STAGING)]
+# Sessions called by name. The function must carry the name, never a guessed number. Then farewells.
+NAMED = [
+    other('What did garden say?', 'read_reply', session='garden'),
+    other('What is garden doing?', 'read_reply', session='garden'),
+    other('What did the billing agent say before that?', 'read_reply', session='billing'),
+    other('What did desk three say?', 'read_reply', session='desk (three|3)'),
+    other("Read me color picker's last message.", 'read_reply', session='colou?r ?picker'),
+    other('Select garden.', 'select_session', session='garden'),
+    other('Select desk three.', 'select_session', session='desk (three|3)'),
+    other('Switch to the market QA session.', 'select_session', session='market ?qa'),
+    ask('Tell desk three to run the tests.', '(the )?desk (three|3)', r'run the tests'),
+    ask('Ask desk C whether the build passed.', 'desk (c|see|sea)', r'build', r'pass'),
+    ask('Tell color picker to stop after this step.', 'colou?r ?picker', r'stop', r'after', r'step'),
+    other("Okay, that's all. Bye.", 'hang_up'),
+    other('You can hang up now.', 'hang_up'),
+    other("Don't hang up yet.", 'clarify'),
+]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
-                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN))
+                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED))
          for n, case in enumerate(cases)]
