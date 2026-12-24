@@ -94,7 +94,9 @@ class Echo:
                 self.open = False
             return pcm if self.quiet < 8 or expected < 160 else bytes(len(pcm))
         self.early.append((pcm, loud))
-        self.ratios.append(min(1, level / reference))
+        if all(list(self.played)[-15:]):
+            # Silence after a sentence, or before its echo is back, says nothing about the echo.
+            self.ratios.append(min(1, level / reference))
         self.score = max(0, self.score + (2 if loud else -1))
         if self.score < 8:
             return bytes(len(pcm))

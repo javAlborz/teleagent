@@ -590,6 +590,21 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         for gain in (0, .01, .03, .1, .3, .6):
             self.assertFalse(any(self.line(gain)), gain)
 
+    def test_a_pause_does_not_erase_the_echo(self):
+        def steady(level):
+            return struct.pack('<160h', *(int(level * math.sin(i * .35)) for i in range(160)))
+        # A greeting, a pause, then a sentence that starts softly and rises.
+        played = ([steady(9000)] * 150 + [b''] * 90
+                  + [steady(280 * 2 ** (n / 10)) for n in range(50)] + [steady(9000)] * 100)
+        for gain in (.1, .3, .6):
+            guard, passed = voice.Echo(), 0
+            for n, block in enumerate(played):
+                guard.playing(block)
+                echo = played[n - 10] if n >= 10 else b''
+                heard = guard.hear(voice.audioop.mul(echo or bytes(320), 2, gain))
+                passed += n >= 240 and voice.audioop.rms(heard, 2) > 60
+            self.assertEqual(passed, 0, gain)
+
     def test_the_caller_can_talk_over_the_phone(self):
         for gain in (0, .03, .1):
             for level in (9000, 4500):
