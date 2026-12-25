@@ -425,11 +425,13 @@ class Call:
             return (f"Nothing was sent. Your instruction was too long at about {several(words, 'word')}. "
                     f"The limit is {limit} characters, about {estimate}.")
         word = to.casefold().removeprefix('session ').strip()
+        target = previous.target if previous and previous.target else self.target
+        if word == 'selected' and target is None:
+            word = 'unknown'
         rows, slot = await self.lookup(os.getenv('PHONE_DEFAULT_SESSION') if word == 'unknown' else None)
         check(self.live())
         reply = None
         if word == 'selected':
-            target = previous.target if previous and previous.target else self.target
             slot = next((i for i, row in enumerate(rows, 1) if row and row['target'] == target), None)
         elif re.fullmatch(NUMBER, word):
             slot = number(word)

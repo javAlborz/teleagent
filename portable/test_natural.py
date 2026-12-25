@@ -164,6 +164,17 @@ class Drafts(test_sessions.RelayTests):
         self.assertEqual(self.fixture.sent, ['Check it.'])
 
     @patch.dict(os.environ, PHONE_DEFAULT_SESSION='Skyberry')
+    async def test_default_session_for_selected_without_a_referent(self):
+        self.fixture.labels = ['Fogmint', 'Skyberry']
+        words = "Don't merge it yet."
+        request = ask('selected', words, heard=words)
+        self.assertEqual(await self.say(request), f'To session 2, Skyberry: {words} Shall I send it?')
+        await self.say(ask('1', 'Check it.'))
+        self.assertIsNone(self.call.target)
+        self.assertEqual(await self.say(request), f'To session 1, Fogmint: {words} Shall I send it?')
+        self.assertFalse(self.fixture.sent)
+
+    @patch.dict(os.environ, PHONE_DEFAULT_SESSION='Skyberry')
     async def test_default_session_reads_without_prior_selection(self):
         self.fixture.labels = ['Fogmint', 'Skyberry']
         self.assertEqual(await self.read(), 'Skyberry says: example.')
