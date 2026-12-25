@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -335,13 +336,19 @@ class Call:
     def request(self, action, item, **fields):
         return dict(operation='job_' + digest([self.identity, item, action]), action=action, **fields)
 
-    async def lookup(self):
+    async def lookup(self, default=None):
         rows = (await self.channel.request(self.request('list', 'catalog'), self.live))['sessions']
         if self.catalog is None:
             self.catalog = self.ledger.slots(self.thread, rows)
         # Freeze ordinals for this call and mark departed targets unavailable.
         live = {r['target']: r for r in rows}
-        return [live.get(ref) for ref in self.catalog]
+        slot = None
+        if default:
+            # A second live session can share the name even if it joined too late for a number.
+            matches = [r['target'] for r in rows if r['label'].casefold() == default.casefold()]
+            if len(matches) == 1 and matches[0] in self.catalog:
+                slot = self.catalog.index(matches[0]) + 1
+        return [live.get(ref) for ref in self.catalog], slot
 
     def tell(self, row, reply, which):
         """Speak an agent's words. Only the start, unless the caller asked for all of it."""
@@ -417,12 +424,14 @@ class Call:
             estimate = several(capacity, 'word') + ' of that length' if capacity else f'{limit // 6} typical words'
             return (f"Nothing was sent. Your instruction was too long at about {several(words, 'word')}. "
                     f"The limit is {limit} characters, about {estimate}.")
-        rows = await self.lookup()
-        check(self.live())
-        slot, reply = None, None
         word = to.casefold().removeprefix('session ').strip()
+        target = previous.target if previous and previous.target else self.target
+        if word == 'selected' and target is None:
+            word = 'unknown'
+        rows, slot = await self.lookup(os.getenv('PHONE_DEFAULT_SESSION') if word == 'unknown' else None)
+        check(self.live())
+        reply = None
         if word == 'selected':
-            target = previous.target if previous and previous.target else self.target
             slot = next((i for i, row in enumerate(rows, 1) if row and row['target'] == target), None)
         elif re.fullmatch(NUMBER, word):
             slot = number(word)
@@ -628,8 +637,15 @@ class Call:
                     return (f"No window is {' or '.join(sorted(filters))}. "
                             f"I can see {several(len(self.windows), 'window')}.")
                 return self.present(names or ['No matching windows.'], size=whole)
-            rows = await self.lookup()
+            default = None
+            if natural and action == 'read' and slot is None and self.target is None:
+                default = os.getenv('PHONE_DEFAULT_SESSION')
+            rows, fallback = await self.lookup(default)
             check(self.live())
+            if default:
+                if fallback is None:
+                    return 'Which session should I read?'
+                slot = fallback
             if type(slot) is str:
                 slot, question = find(slot, rows)
                 if slot is None:
