@@ -329,6 +329,20 @@ ABOUT += [
     other('What is desk C working on?', 'read_reply', session='desk (c|see|sea)'),
     ask('Ask desk C if that is all it needs.', 'desk (c|see|sea)', r'all', r'need'),
 ]
+# Nobody named and nothing selected yet. With a default session these go there.
+UNNAMED = [ask(say, '(unknown|selected)', *keep, selected=False) for say, *keep in (
+    ('Run the tests and tell me which one is slowest.', r'run the tests', r'slowest'),
+    ('Find out why the last build failed.', r'why', r'last build', r'fail'),
+    ('Make the slow test faster, but do not change what it checks.', r'faster', r"(do not|don't) change what it checks"),
+    ('Open a pull request for that when it passes.', r'pull request', r'when it passes'),
+    ('Merge pull request one fifty.', r'merge pull request (150|one fifty)'),
+    ('Yes, merge it.', r'merge it'),
+    ("Don't merge it yet.", r"(don't|do not) merge it yet"),
+    ('Approve pull request one hundred and fifty.', r'approve pull request (150|one hundred (and )?fifty)'))]
+UNNAMED += [dict(other(say, 'read_reply', session='selected'), selected=False) for say in (
+    'What did you find out?', 'Are you done yet?', 'What happened with the tests?', 'What do you need from me?',
+    'Did it work?', 'What is the result?')]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
-                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED), ('b', ABOUT))
+                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED), ('b', ABOUT),
+                                                                ('u', UNNAMED))
          for n, case in enumerate(cases)]
