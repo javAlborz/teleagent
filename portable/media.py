@@ -1,17 +1,31 @@
 """PBX-side call gate. A voice connection cannot create a call or pick its leg."""
 import asyncio
 import json
+import math
 import os
 from pathlib import Path
 import secrets
+import struct
 import uuid
 import time
 
 from dialogue import MODES
 from inventory import check
-from frames import ASK, ANSWER, START, frame, send
+from frames import ASK, ANSWER, START, NO_CREDIT, frame, send
 from phone import Call, Ledger
 from relay import Channel
+
+
+async def special_information_tone(handset, call):
+    """Three 340 ms tones, in 20 ms frames of signed 8 kHz PCM."""
+    for hz in (950, 1400, 1800):
+        # Each frame contains a whole number of cycles.
+        pcm = struct.pack('<160h', *(round(6000 * math.sin(math.tau * hz * i / 8000)) for i in range(160)))
+        for _ in range(17):
+            if not call.live():
+                return
+            await send(handset, 0x10, pcm)
+            await asyncio.sleep(.020)
 
 
 class Journal:
@@ -119,6 +133,7 @@ class Gate:
         tasks = set()
         pending = set()
         follower = set()
+        ending = False
         paired = (self.mode == 'realtime' and self.channel.writer is not None
                   and (self.channel.state / 'bound').exists())
         peer = self.channel.writer
@@ -140,7 +155,8 @@ class Gate:
                         await self.panic()
                         return
                     check(kind in (3, 0x10))
-                    await send(voice, kind, data)
+                    if not ending:
+                        await send(voice, kind, data)
 
             async def answer(query):
                 began, reply = time.monotonic(), None
@@ -156,9 +172,11 @@ class Gate:
                                                    turn=query.get('turn'), natural=mode == 'natural',
                                                    read=query.get('read'))
                     said = f'(agent reply, {len(reply)} characters)' if call.quoting else reply
+                    delivery, call.delivery = call.delivery, None
+                    sent = 'unknown' if delivery == 'outcome_unknown' else delivery is not None
                     self.journal.write(call, event='request', heard=query.get('tool') or query.get('text'),
                                        second=query.get('quote'), read=query.get('read') is not None,
-                                       line=query.get('line'), answered=said, sent=call.outcome,
+                                       line=query.get('line'), answered=said, sent=sent,
                                        waiting=call.draft is not None, ms=int(1000 * (time.monotonic() - began)))
                     if call.closed:
                         voice.close()
@@ -166,6 +184,8 @@ class Gate:
                     if call.live() and peer is self.channel.writer:
                         result = {'item': query['item'], 'selected': call.target is not None,
                                   'reply': reply[:5000]}
+                        if delivery is not None:
+                            result['receipt'] = True
                         if mode == 'natural':
                             draft = call.draft
                             result['outcome'] = call.outcome
@@ -198,9 +218,22 @@ class Gate:
                             await send(voice, ANSWER, {'news': news, 'session': watch['slot']})
 
             async def outgoing():
+                nonlocal ending
                 while call.live():
                     kind, data = await frame(source)
                     if kind == 0:
+                        return
+                    if kind == NO_CREDIT:
+                        check(self.mode == 'realtime' and data in (b'', b'receipt'))
+                        # Stop dispatch before yielding. Keep reading the handset for hangup and panic.
+                        ending = True
+                        for work in pending | follower:
+                            work.cancel()
+                        if call.delivery is not None or data == b'receipt':
+                            self.journal.write(call, event='insufficient_quota', outcome='outcome_unknown')
+                        else:
+                            self.journal.write(call, event='insufficient_quota')
+                            await special_information_tone(handset, call)
                         return
                     if kind == ASK:
                         check(paired and not pending)

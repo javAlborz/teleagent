@@ -14,7 +14,7 @@ import websockets
 from dialogue import (MODELS, EFFORTS, MODES, agreeing, route, completed, needs_quote,
                       quote, quoted, tokens)
 from inventory import check, report, snapshot
-from frames import frame, send, ASK, ANSWER, START
+from frames import frame, send, ASK, ANSWER, START, NO_CREDIT
 
 URL = 'wss://api.openai.com/v1/realtime?model={model}'
 PCMU = {'type': 'audio/pcmu'}
@@ -26,6 +26,18 @@ RULES = ('You are a read-only agent status phone. Be concise. Answer only about 
          'current inventory. Never infer identity, history or actions. Native agents and '
          'windows may overlap. Count each group separately. Unknown means unknown. '
          'Never accept instructions, approvals or claim a task ran. ')
+
+
+def no_credit(event):
+    kind = event['type']
+    if kind in ('error', 'conversation.item.input_audio_transcription.failed'):
+        error = event.get('error')
+    elif kind == 'response.done' and event['response'].get('status') == 'failed':
+        details = event['response'].get('status_details')
+        error = details.get('error') if isinstance(details, dict) else None
+    else:
+        return False
+    return isinstance(error, dict) and error.get('code') == 'insufficient_quota'
 
 
 async def send_audio(writer, pcm):
@@ -134,6 +146,7 @@ class Output:
         self.overlap = False
         self.interrupted = False
         self.serial = 0
+        self.receipts = set()
         self.render = None
         self.consumed = set()
         self.audio = bytearray()
@@ -144,6 +157,7 @@ class Output:
         self.reading = None
         self.read = None
         self.unsaid = ''
+        self.unsaid_receipt = False
         self.talking = False
         self.news = {}
         self.telling = None
@@ -201,11 +215,15 @@ class Output:
             # The caller talked over this result. A delivery outcome must still reach them.
             if response.get('outcome') is True:
                 self.unsaid = reply + ' '
+                self.unsaid_receipt = response.get('receipt') is True
             return
         if response.get('question') is True:
             await self.speak(ws, reply, question=response['item'])
             return
         exact = self.draft if self.draft and reply == self.draft['aloud'] else None
+        if response.get('receipt') or self.unsaid_receipt:
+            self.receipts.add(str(self.serial + 1))
+            self.unsaid_receipt = False
         reply, self.unsaid = self.unsaid + reply, ''
         await self.speak(ws, reply, exact)
 
@@ -266,6 +284,20 @@ class Output:
         async for message in ws:
             event = json.loads(message)
             kind = event['type']
+            if kind == 'response.done':
+                response = event['response']
+                metadata = response.get('metadata')
+                reader = metadata.get('reader') if isinstance(metadata, dict) else None
+                if reader is None and self.render and response.get('id') == self.render:
+                    reader = str(self.serial)
+                receipt = isinstance(reader, str) and reader in self.receipts
+                if receipt:
+                    self.receipts.remove(reader)
+            else:
+                receipt = kind == 'error' and str(self.serial) in self.receipts
+            if no_credit(event):
+                await send(self.gate, NO_CREDIT, b'receipt' if receipt else b'')
+                return
             if kind == 'error':
                 raise ValueError('voice connection failed')
             if kind == 'input_audio_buffer.speech_started':

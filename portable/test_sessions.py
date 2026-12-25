@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -506,7 +507,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(reading, return_exceptions=True)
         self.assertTrue(self.fixture.revoked)
 
-    async def conversations(self, fresh, resume, mode='commands'):
+    async def conversations(self, fresh, resume, mode='commands', probe=None):
+        ready = asyncio.get_running_loop().create_future()
         doors = {leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}
         (self.root / 'doors').write_text(json.dumps(doors))
         gate = Gate(self.root, 'realtime')
@@ -524,10 +526,16 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             setup = json.loads(await ws.recv())
             check(setup['session']['tools'] == [])
             config = setup['session']['audio']['input']
-            check(('transcription' in config) == (mode in ('commands', 'hybrid')))
-            if mode in ('commands', 'hybrid'):
+            transcribe = gate.channel.writer is not None and mode in ('commands', 'hybrid')
+            check(('transcription' in config) == transcribe)
+            if transcribe:
                 check(config['transcription']['model'] == 'gpt-transcribe')
             await ws.send(json.dumps(dict(type='session.updated')))
+            if probe:
+                await ws.recv()  # greeting request
+                ready.set_result(ws)
+                await ws.wait_closed()
+                return
             while True:
                 message = json.loads(await ws.recv())
                 if message['type'] == 'response.create':
@@ -588,11 +596,18 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             url = 'ws://127.0.0.1:' + str(remote.sockets[0].getsockname()[1])
             with patch.dict(voice.os.environ, MODE='realtime', PHONE_DIALOGUE=mode), patch.object(voice, 'URL', url), \
                     patch.object(Path, 'read_text', private_read), patch.object(asyncio, 'open_connection', redirect):
-                for leg in ('unknown', '7', '77', '9'):
+                legs = ('7',) if probe else ('unknown', '7', '77', '9')
+                for leg in legs:
                     reader, writer = await original_open('127.0.0.1', pbx.sockets[0].getsockname()[1])
                     try:
                         secret = uuid.UUID(doors[leg]).bytes if leg in doors else bytes(16)
                         await send(writer, 1, secret)
+                        if probe:
+                            await probe(await ready, reader, writer)
+                            self.assertEqual(await reader.read(), b'')
+                            while voice.busy or gate.active:
+                                await asyncio.sleep(.01)
+                            return gate
                         if leg in ('7', '77'):
                             self.assertEqual((await frame(reader))[0], 0x10)
                             for _ in fresh if leg == '7' else resume:
@@ -616,3 +631,121 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(any(self.fixture.reply in p for p in prompts),
                          any(re.fullmatch(r'\(agent reply, \d+ characters\)', a) for a in answers))
         return prompts, gate
+
+    async def assert_tones(self, reader):
+        start = asyncio.get_running_loop().time()
+        for hz in (950, 1400, 1800):
+            samples = []
+            for _ in range(17):
+                kind, data = await asyncio.wait_for(frame(reader), 2)
+                self.assertEqual((kind, len(data)), (0x10, 320))
+                samples.extend(struct.unpack('<160h', data))
+            crossings = sum(a <= 0 < b for a, b in zip(samples, samples[1:]))
+            self.assertAlmostEqual(crossings / .34, hz, delta=4)
+            self.assertGreater(max(samples), 1000)
+            self.assertLess(max(map(abs, samples)), 16000)
+        self.assertEqual(await frame(reader), (0, b''))
+        self.assertGreaterEqual(asyncio.get_running_loop().time() - start, .95)
+
+    async def test_credit_tones_and_hangup(self):
+        error = dict(code='insufficient_quota')
+        for mode, event in [
+            ('commands', dict(type='error', error=error)),
+            ('hybrid', dict(type='conversation.item.input_audio_transcription.failed', error=error)),
+            ('natural', dict(type='response.done', response=dict(status='failed',
+                             status_details=dict(type='failed', error=error), metadata={'reader': '1'}))),
+        ]:
+            async def probe(ws, reader, writer):
+                await ws.send(json.dumps(event))
+                await self.assert_tones(reader)
+            await self.conversations([], [], mode, probe)
+        self.assertFalse(self.fixture.sent)
+
+    async def test_credit_on_status_only_call(self):
+        async def probe(ws, reader, writer):
+            await ws.send(json.dumps(dict(type='response.done', response=dict(
+                status='failed', status_details=dict(error=dict(code='insufficient_quota'))))))
+            await self.assert_tones(reader)
+        with patch.object(self, 'channel', Channel(self.state)), patch.object(voice, 'snapshot', return_value=[]):
+            await self.conversations([], [], probe=probe)
+
+    async def test_credit_caller_can_hang_up_during_tones(self):
+        async def probe(ws, reader, writer):
+            await ws.send(json.dumps(dict(type='error', error=dict(code='insufficient_quota'))))
+            self.assertEqual((await frame(reader))[0], 0x10)
+            await send(writer, 0, b'')
+            self.assertLess(len(await reader.read()), 10 * 323)
+        await self.conversations([], [], probe=probe)
+
+    async def test_credit_only_from_structured_error(self):
+        async def probe(ws, reader, writer):
+            for status, error in [('cancelled', dict(code='insufficient_quota')),
+                                  ('failed', dict(code='server_error', message='insufficient_quota')),
+                                  ('failed', None)]:
+                await ws.send(json.dumps(dict(type='response.done', response=dict(
+                    status=status, status_details=dict(error=error)))))
+            await ws.send(json.dumps(dict(type='error', error=dict(
+                code='rate_limit_exceeded', message='insufficient_quota'))))
+            self.assertEqual(await frame(reader), (0, b''))
+        await self.conversations([], [], probe=probe)
+
+    async def instruct(self, ws):
+        await ws.send(json.dumps(dict(type='input_audio_buffer.committed', item_id='a')))
+        await ws.send(json.dumps(dict(type='conversation.item.input_audio_transcription.completed',
+                                      item_id='a', transcript='Tell session one: count apples.')))
+
+    async def test_credit_on_other_answer_after_send(self):
+        async def probe(ws, reader, writer):
+            await self.instruct(ws)
+            receipt = json.loads(await ws.recv())['response']
+            self.assertIn('Accepted', receipt['instructions'])
+            self.assertNotIn('exactly as written', receipt['instructions'])
+            await ws.send(json.dumps(dict(type='response.done', response=dict(
+                status='completed', metadata=receipt['metadata']))))
+            await ws.send(json.dumps(dict(type='input_audio_buffer.committed', item_id='b')))
+            await ws.send(json.dumps(dict(type='conversation.item.input_audio_transcription.completed',
+                                          item_id='b', transcript='List sessions.')))
+            other = json.loads(await ws.recv())['response']
+            await ws.send(json.dumps(dict(type='response.done', response=dict(
+                status='failed', metadata=other['metadata'],
+                status_details=dict(error=dict(code='insufficient_quota'))))))
+            await self.assert_tones(reader)
+        await self.conversations([], [], probe=probe)
+        self.assertEqual(self.fixture.sent, ['count apples.'])
+
+    async def test_credit_during_send_or_on_receipt(self):
+        forwarded = asyncio.Event()
+
+        async def stalled(route, body=None):
+            result = await self.fixture.rpc(route, body)
+            if route == 'forward':
+                forwarded.set()
+                await asyncio.Future()
+            return result
+
+        for state in ('accepted', 'outcome_unknown', 'pending'):
+            self.fixture.uncertain = state == 'outcome_unknown'
+            if state == 'pending':
+                self.agent.rpc = stalled
+
+            async def probe(ws, reader, writer):
+                await self.instruct(ws)
+                if state == 'pending':
+                    await forwarded.wait()
+                    await ws.send(json.dumps(dict(type='error', error=dict(code='insufficient_quota'))))
+                else:
+                    receipt = json.loads(await ws.recv())['response']
+                    await ws.send(json.dumps(dict(type='response.done', response=dict(
+                        status='failed', metadata=receipt['metadata'],
+                        status_details=dict(error=dict(code='insufficient_quota'))))))
+                self.assertEqual(await frame(reader), (0, b''))
+            gate = await self.conversations([], [], probe=probe)
+            expected = 'accepted' if state == 'accepted' else 'outcome_unknown'
+            self.assertEqual(gate.ledger.db.execute('SELECT state FROM delivery ORDER BY rowid DESC LIMIT 1')
+                             .fetchone(), (expected,))
+            rows = [json.loads(line) for p in (self.root / 'calls').glob('*.jsonl')
+                    for line in p.read_text().splitlines()]
+            self.assertEqual(rows[-2].get('outcome'), 'outcome_unknown')
+            if state == 'outcome_unknown':
+                self.assertEqual(rows[-3]['sent'], 'unknown')
+        self.assertEqual(self.fixture.sent, ['count apples.'] * 3)

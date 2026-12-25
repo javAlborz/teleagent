@@ -313,6 +313,7 @@ class Call:
         self.draft = None
         self.dropped = False
         self.outcome = False
+        self.delivery = None
         self.puzzled = 0
         # What is left of the last reply that was read, and the sessions whose messages are awaited.
         self.rest = None
@@ -733,6 +734,7 @@ class Call:
                 if not self.ledger.claim(self.thread, request, agreement.sent if agreement else 0):
                     return 'Duplicate or locked. No new instruction submitted.'
                 claimed = True
+                self.delivery = 'outcome_unknown'
             elif action == 'read':
                 request['index'] = (2 if arg == 'previous' else 1) if natural else arg
             try:
@@ -741,6 +743,7 @@ class Call:
                 state = reply['state']
                 if action == 'send':
                     self.ledger.finish(request['operation'], state)
+                    self.delivery = state
                     if state == 'outcome_unknown':
                         return UNCERTAIN
                 elif action == 'read':

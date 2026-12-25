@@ -321,6 +321,16 @@ JSON again outside the container before committing. Do not copy the
 state directory or give the controller Git, shell or deployment access.
 Saving on a call is local. Git publication remains an operator decision.
 
+#### When Realtime credit runs out
+
+If Realtime reports the error code `insufficient_quota`, the controller plays
+three rising tones (950, 1400 and 1800 Hz) locally and hangs up. Other errors
+do not trigger these tones.
+
+If a send is in progress or Realtime refuses to read its receipt, the call
+ends silently and the journal records `outcome_unknown`. The delivery ledger
+keeps any broker receipt. Check the original session before sending again.
+
 #### Realtime profiles
 
 The voice service defaults to `PHONE_MODEL=gpt-realtime-2.1` and
