@@ -300,6 +300,18 @@ class Drafts(test_sessions.RelayTests):
     async def read(self, which='last', session='selected'):
         return await self.say(('read_reply', dict(session=session, which=which)))
 
+    async def test_unanswered_read_names_the_session_and_suggests_when_to_retry(self):
+        async def timeout(route, body=None):
+            if route == 'inspect' and body['history']:
+                raise TimeoutError()
+            return await self.fixture.rpc(route, body)
+
+        self.agent.rpc = timeout
+        reply = await self.read(session='3')
+        self.assertEqual(reply, f'{self.fixture.labels[2]} is not answering right now. Try again in two minutes.')
+        self.assertIsNone(self.call.target)
+        self.assertFalse(self.fixture.sent)
+
     async def test_long_replies_start_short(self):
         self.fixture.reply = ' '.join(f'Sentence {n} has five words.' for n in range(30))
         reply = await self.read(session='3')

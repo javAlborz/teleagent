@@ -79,6 +79,9 @@ async def publish(peer, owner, port=PORT):
                 # The final native write may have happened. Never return local
                 # exception strings, native identifiers or file names.
                 result = {'state': 'outcome_unknown' if request['action'] == 'send' else 'unavailable'}
+                if request['action'] == 'read':
+                    # A successful history lookup with no message also returns unavailable.
+                    result['read_failed'] = True
             await write(writer, {'operation': op, 'result': result})
     finally:
         writer.close()

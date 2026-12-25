@@ -753,12 +753,16 @@ class Call:
                     if state == 'outcome_unknown':
                         return UNCERTAIN
                 elif action == 'read':
-                    if natural and state == 'unavailable':
+                    if state == 'unavailable' and not reply.get('read_failed'):
+                        if not natural:
+                            return 'Selection or reply unavailable.'
                         return f"I see no recent message from {row['label']}. It may still be working."
                     check(state == 'reply')
                 else:
                     check(state == 'selected')
             except Exception:
+                if action == 'read':
+                    return f"{row['label']} is not answering right now. Try again in two minutes."
                 if natural and action != 'send':
                     return f"I could not reach {row['label']}."
                 return UNCERTAIN if action == 'send' else 'Selection or reply unavailable.'
