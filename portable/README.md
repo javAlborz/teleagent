@@ -402,6 +402,7 @@ Leave the setting unset or empty to keep the usual behavior.
 | “What did it answer?” or “did it reply?” | Reads the latest message, or says there is no new one yet. |
 | “Read the rest” or “read the full reply” | Continues a long reply, or reads all of it. |
 | “Tell me when session two answers” | Reads its new messages as they arrive. |
+| “How is everything going?” or “how is infra going?” | Says who needs you and who has finished, with one sentence from each, then who is working or quiet. |
 | “List sessions” or “find desk C” | Reads every session by name, or finds one as you say it. |
 | “List my groups” | Reads the confirmed groups and says which sessions have none. |
 | “Is that all?” or “which of those are Claude?” | Answers from the list it just looked up. |
@@ -414,6 +415,14 @@ several messages before it is done, so a new message is not proof that the
 work is complete. The check reads the session's history and uses no model.
 Long replies start with about sixty words. Links and code blocks are named,
 not spelled out. The full reply includes the code.
+
+The overview matches a tmux window to a session by its name, only to describe
+it. Sending never relies on that. Sessions it can see but not reach are named
+at the end.
+
+If the host cannot take an instruction, for example under heavy load, the
+phone says that nothing was sent and offers the same instruction again. It
+calls a delivery uncertain only when the instruction may have left.
 
 A question about a list is the only answer the model gives in its own words.
 It gets the names, groups and window states the phone just looked up, and no

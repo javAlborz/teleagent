@@ -19,6 +19,7 @@ from owner import plain
 WORDS = 'zero one two three four five six seven eight nine ten eleven twelve'.split()
 NUMBER = r'(?:[1-9][0-9]{0,2}|' + '|'.join(WORDS[1:]) + ')'
 UNCERTAIN = 'Delivery is uncertain. Check the original session. Do not retry automatically.'
+REFUSED = 'Nothing was sent. The session could not take it right now.'
 
 
 def receipt(state):
@@ -47,6 +48,7 @@ class Draft(NamedTuple):
     sent: int
     expires: float
     unchanged: bool = False
+    refused: bool = False
 
     def plus(self, words):
         return self.message + ('' if self.message[-1] in '.?!' else '.') + ' ' + words
@@ -57,6 +59,8 @@ class Draft(NamedTuple):
         end = '' if self.message[-1] in '.?!' else '.'
         again = ('You already sent this. ', ' again') if self.sent else ('', '')
         note = ('I have not changed it. ', ' as it is') if self.unchanged else ('', '')
+        if self.refused:
+            note = (REFUSED + ' ', ' now')
         return (f'{note[0]}{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
                 f'Shall I send it{again[1]}{note[1]}?')
 
@@ -69,6 +73,10 @@ def flat(text):
 
 def several(count, thing):
     return f'{count} {thing}' + ('' if count == 1 else 's')
+
+
+def listed(names):
+    return ' and '.join(filter(None, [', '.join(names[:-1]), names[-1]]))
 
 
 def ungrouped(rows):
@@ -145,6 +153,17 @@ def brief(text, words=60):
         return ' '.join(parts[:words]), ' '.join(parts[words:])
     rest = ' '.join(units[taken:])
     return (text, '') if len(rest.split()) < 15 else (' '.join(units[:taken]), rest)
+
+
+def headline(text, words=20):
+    """Tell in one breath why a session has news: its closing question, else how it starts."""
+    units = re.split(r'(?<=[.!?\u2026])\s+', spoken(text))
+    if units[-1].endswith('?'):
+        units = units[-1:]
+    parts = []
+    while units and len(parts) < 4:  # "Done." alone says too little.
+        parts += units.pop(0).split()
+    return ' '.join(parts) if len(parts) <= words else ' '.join(parts[:words]) + ', and so on.'
 
 
 def digest(value):
@@ -293,6 +312,12 @@ class Ledger:
                 SELECT ?,thread,?,'outcome_unknown',? FROM phone WHERE thread=? AND locked=0
             """, (request['operation'], content, int(time.time()), thread)).rowcount == 1
 
+    def release(self, operation):
+        """Forget an instruction that certainly never left, so that the caller can send it again."""
+        with self.db:
+            check(self.db.execute("DELETE FROM delivery WHERE operation=? AND state='outcome_unknown'",
+                                  (operation,)).rowcount == 1)
+
     def finish(self, operation, state):
         check(state in ('accepted', 'submitted_unconfirmed', 'outcome_unknown'))
         with self.db:
@@ -412,6 +437,52 @@ class Call:
             lines.append(f"All {several(len(self.windows), 'window')}. A window is not matched to a session:")
             lines += [f"{w['label']}, {w['agent']}, {', '.join(w['states'])}" for w in self.windows]
         return '\n'.join(lines)[:4000]
+
+    async def overview(self, item, group):
+        """Every session by urgency, with one sentence from those that have news. None for an unknown group."""
+        self.windows = (await self.channel.request(self.request('windows', item), self.live))['windows']
+        rows, _ = await self.lookup()
+        # A window and a session that share one name belong together here. Sending never relies on it.
+        labels = [w['label'].casefold() for w in self.windows]
+        found = []
+        for w in self.windows:
+            same = [r for r in rows if r and r['label'].casefold() == w['label'].casefold()]
+            found.append(dict(w, row=same[0] if len(same) == 1 and labels.count(w['label'].casefold()) == 1 else None))
+        shown = [f['row']['target'] for f in found if f['row']]
+        found += [dict(label=r['label'], groups=r['groups'], states=['unknown'], row=r)
+                  for r in rows if r and r['target'] not in shown]
+        if group:
+            found = [f for f in found if any(flat(g) == flat(group) for g in f['groups'])]
+            if not found:
+                return None
+        parts = {'waiting': [], 'unread': [], 'working': [], 'idle': [], 'unknown': []}
+        for f in found:
+            order = ('waiting', 'working', 'unread', 'idle')
+            parts[next((state for state in order if state in f['states']), 'unknown')].append(f)
+
+        def place(f):
+            return f" in {f['groups'][0]}" if f['groups'] and not group else ''
+        lines = [] if parts['waiting'] else ['Nobody needs you.']
+        for n, f in enumerate(parts['waiting'] + parts['unread']):
+            line = f"{f['label']}{place(f)} {'needs you' if f in parts['waiting'] else 'has finished'}."
+            if f['row'] and n < 5:
+                reply = await self.channel.request(
+                    self.request('read', f'{item}-{n}', target=f['row']['target'], index=1), self.live)
+                if reply['state'] == 'reply' and spoken(reply['text']):
+                    self.quoting = True
+                    line += ' It says: ' + headline(reply['text'])
+            lines.append(line)
+        for state, title in (('working', 'Working'), ('idle', 'Quiet'), ('unknown', 'State unknown')):
+            places = {}
+            for f in parts[state]:
+                places.setdefault(place(f), []).append(f['label'])
+            if places:
+                lines.append(f"{title}: {', '.join(listed(names) + where for where, names in places.items())}.")
+        lost = [f['label'] for f in found if not f['row']]
+        if lost:
+            lines.append(f'I can see but not reach {listed(lost)}.')
+        check(self.live())
+        return self.present(lines, size=12)
 
     async def propose(self, to, message, previous):
         """Hold an instruction until the caller has heard it and agreed. Nothing is submitted."""
@@ -637,6 +708,13 @@ class Call:
                     return (f"No window is {' or '.join(sorted(filters))}. "
                             f"I can see {several(len(self.windows), 'window')}.")
                 return self.present(names or ['No matching windows.'], size=whole)
+            if action == 'overview':
+                everything = flat(arg) in ('all', 'everything', 'everyone', 'allsessions', 'allgroups')
+                reply = await self.overview(item, None if everything else arg)
+                if reply is not None:
+                    return reply
+                # "How is garden going" can also mean the session with that name.
+                action, slot, arg = 'read', arg, 'last'
             default = None
             if natural and action == 'read' and slot is None and self.target is None:
                 default = os.getenv('PHONE_DEFAULT_SESSION')
@@ -763,6 +841,16 @@ class Call:
                 reply = await self.channel.request(request, self.live)
                 check(self.live())
                 state = reply['state']
+                if action == 'send' and state == 'refused':
+                    self.ledger.release(request['operation'])
+                    self.delivery = None
+                    if not agreement:
+                        return REFUSED + ' Please try again shortly.'
+                    # Keep the wording. A later yes counts only after this new readback.
+                    self.outcome = False
+                    self.draft = agreement._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90,
+                                                    unchanged=False, refused=True)
+                    return self.draft.aloud()
                 if action == 'send':
                     self.ledger.finish(request['operation'], state)
                     self.delivery = state

@@ -41,6 +41,8 @@ class Synthetic:
         self.reply = 'example'
         self.later = []
         self.clipped = False
+        # Agent windows as name, group and flags. Replies by label. A busy host refuses before anything is written.
+        self.panes, self.replies, self.busy, self.recorded = None, {}, False, True
 
     async def rpc(self, route, body=None):
         self.routes.append(route)
@@ -52,6 +54,9 @@ class Synthetic:
                 dict(id='test_' + label, label=label, provider=self.kinds.get(label, self.provider),
                      groupIds=['gGarden'] if self.grouped is None else ['g' + self.grouped[label]]
                      if label in self.grouped else []) for label in self.labels])
+        if route == 'windows' and self.panes is not None:
+            return dict(windows=[dict(name=name, groups=[group], panes=[dict(agent='codex', flags=dict(
+                {k: k in flags for k in ('waiting', 'working', 'unread')}))]) for name, group, flags in self.panes])
         if route == 'windows':
             return dict(windows=[dict(name='Demo', groups=['Garden'], panes=[
                 dict(agent='claude', flags=dict(working=False, waiting=True, unread=True))])])
@@ -65,14 +70,17 @@ class Synthetic:
                           sessionFingerprint='a' * 64)
             if body['history']:
                 check(body['selection']['role'] == 'assistant')
-                result['history'] = {'selectedMessage': self.reply and dict(
-                    role='assistant', text=self.reply, clipped=self.clipped)}
+                text = self.replies.get(label, self.reply)
+                result['history'] = {'selectedMessage': text and dict(
+                    role='assistant', text=text, clipped=self.clipped)}
             return result
         if route == 'prepare':
             self.on_prepare()
             return dict(id=body['id'], label=body['id'][5:], planHash='3' * 64, request=dict(
                 operationId=body['operationId'], message=body['message'], provider=self.provider,
                 sessionFingerprint='a' * 64, expectedTurnId='new' if self.drift else 'turn'))
+        if route == 'forward' and self.busy:
+            raise ValueError('409')
         if route == 'forward':
             self.sent.append(body['request']['message'])
             for delay, text in self.later:
@@ -81,6 +89,8 @@ class Synthetic:
                 raise TimeoutError()
             return dict(operationId=body['request']['operationId'], completed=False, state='accepted')
         if route == 'result':
+            if self.busy and not self.recorded:
+                return None
             return dict(operationId=body['operationId'], completed=False, state='outcome_unknown')
         raise AssertionError('unapproved broker route')
 

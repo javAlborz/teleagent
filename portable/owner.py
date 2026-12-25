@@ -94,6 +94,16 @@ class Owner:
         return rows
 
     async def execute(self, data, authorize):
+        """A send that fails before the broker is asked to deliver is refused, not uncertain."""
+        self.asked = False
+        try:
+            return await self.perform(data, authorize)
+        except Exception:
+            if data['action'] == 'send' and not self.asked:
+                return {'state': 'refused'}
+            raise
+
+    async def perform(self, data, authorize):
         data = validate_request(data)
         action, op = data['action'], data['operation']
         if action == 'panic':
@@ -152,11 +162,16 @@ class Owner:
         # The broker rechecks enrollment, endpoint, turn, lock and host admission
         # and commits the intent before the one native write.
         await authorize()
+        self.asked, denied = True, False
         try:
             receipt = await self.rpc('forward', dict(id=local_id, request=request))
-        except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError):
+        except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError) as error:
             # A lost response can only be reconciled by a read. Never resubmit.
+            denied = isinstance(error, ValueError)
             receipt = await self.rpc('result', dict(operationId=op, planHash=prepared['planHash']))
+        if denied and receipt is None:
+            # The broker answered with an error and has no record. It records a message before it delivers it.
+            return {'state': 'refused'}
         if not receipt or receipt.get('operationId') != op or receipt.get('completed') is not False:
             return {'state': 'outcome_unknown'}
         check(receipt['state'] in ('accepted', 'submitted_unconfirmed', 'outcome_unknown'))

@@ -16,7 +16,7 @@ import dialogue
 import test_sessions
 import voice
 from media import Journal
-from phone import Call, brief, named, spoken
+from phone import Call, brief, headline, named, spoken
 
 
 def ask(to, message, heard='Tell them.'):
@@ -299,12 +299,51 @@ class Drafts(test_sessions.RelayTests):
         self.assertNotIn('prepare', self.fixture.routes)
         self.fixture.drift = True
         await self.say(ask('1', 'Run the tests.'))
-        self.assertIn('uncertain', await self.say(answer('Yes.')))
+        # The session moved on before the broker was asked to deliver.
+        self.assertIn('Nothing was sent.', await self.say(answer('Yes.')))
         self.fixture.drift = False
         await self.say(ask('3', 'Run the tests.'))
         self.fixture.on_prepare = lambda: setattr(self, 'active', False)
         await self.say(answer('Yes.'))
         self.assertFalse(self.fixture.sent)
+
+    async def test_a_busy_host_sent_nothing_and_the_caller_can_try_again(self):
+        self.fixture.busy, self.fixture.recorded = True, False
+        await self.say(ask('2', 'Run the tests.'))
+        again = 'Nothing was sent. The session could not take it right now. ' \
+                'To session 2, billing-api: Run the tests. Shall I send it now?'
+        for _ in range(2):
+            before = self.call.draft.key
+            self.assertEqual(await self.say(answer('Yes.')), again)
+            self.assertFalse(self.call.outcome)
+            self.assertIsNone(self.call.delivery)
+        self.assertEqual(self.ledger.db.execute('SELECT count(*) FROM delivery').fetchone(), (0,))
+        # A yes from before the new readback does not count, even when the host has recovered.
+        self.fixture.busy = False
+        for read in (None, before):
+            self.assertEqual(await self.say(answer('Yes.'), read=read), again)
+        self.assertFalse(self.fixture.sent)
+        self.assertIn('Sent to session 2', await self.say(answer('Yes.')))
+        self.assertEqual(self.fixture.sent, ['Run the tests.'])
+        # The same error is uncertain when the broker did record the message.
+        self.fixture.busy = self.fixture.recorded = True
+        await self.say(ask('3', 'Run the tests.'))
+        self.assertIn('uncertain', await self.say(answer('Yes.')))
+        self.assertIsNone(self.call.draft)
+
+    async def test_a_lost_answer_stays_uncertain(self):
+        rpc = self.fixture.rpc
+        for error in (TimeoutError, ConnectionResetError, asyncio.IncompleteReadError):
+            async def lost(route, body=None):
+                if route == 'forward':
+                    raise error(b'', 1) if error is asyncio.IncompleteReadError else error()
+                if route == 'result' and error is TimeoutError:
+                    # Not even the record can be read.
+                    raise ValueError()
+                return None if route == 'result' else await rpc(route, body)
+            self.agent.rpc = lost
+            await self.say(ask('2', f'Run {error.__name__}.'))
+            self.assertIn('uncertain', await self.say(answer('Yes.')))
 
     async def test_repeats_need_a_known_first_outcome(self):
         for expected in ('Shall I send it?', 'You already sent this. To session 2, billing-api: Continue. '
@@ -522,6 +561,72 @@ class Drafts(test_sessions.RelayTests):
         self.assertEqual(await self.say(('list_groups', {})), '2 Claude sessions have no confirmed group. ' + missing)
         self.fixture.grouped = None
         self.assertNotIn('no confirmed', await self.say(('list_groups', {})))
+
+    def busy_desk(self):
+        self.desk()
+        self.fixture.panes = [
+            ('spark', 'garden', 'unread'), ('umbra', 'garden', 'working unread'), ('mrktQA', 'infra', 'waiting working unread'),
+            ('desk3', 'main', ''), ('colorpicker', 'infra', ''), ('deskC', 'main', 'working'), ('loner', 'infra', ''),
+            ('Shell', 'studio', ''), ('shell', 'main', '')]
+        self.fixture.replies = dict(
+            spark='**All 42 tests passed.** The slowest took nine seconds.',
+            mrktQA='I found the cause. It is in `retry.py`. Shall I merge pull request 150?')
+
+    async def test_an_overview_starts_with_what_needs_the_caller(self):
+        self.busy_desk()
+        self.assertEqual(await self.say(('overview', {'group': 'all'})), '\n'.join([
+            'mrktQA in infra needs you. It says: Shall I merge pull request 150?',
+            'spark in garden has finished. It says: All 42 tests passed.',
+            'Working: umbra in garden, deskC in main.',
+            'Quiet: desk3 and shell in main, colorpicker and loner in infra, Shell in studio.',
+            # Two windows called shell. Neither is taken for the session with that name.
+            'State unknown: shell in studio.',
+            'I can see but not reach loner, Shell and shell.']))
+        self.assertTrue(self.call.quoting)
+        self.assertIsNone(self.call.target)
+        self.assertFalse(set(self.fixture.routes) - {'health', 'windows', 'context', 'inspect'})
+        # A question about it gets names and states, never what an agent wrote.
+        facts = await self.say(('follow_up', {'heard': 'Which of those are working?'}))
+        self.assertIn('umbra, codex, working', facts)
+        self.assertNotIn('150', facts)
+
+    async def test_an_overview_of_one_group(self):
+        self.busy_desk()
+        self.assertEqual(await self.say(('overview', {'group': 'Infra'})), '\n'.join([
+            'mrktQA needs you. It says: Shall I merge pull request 150?',
+            'Quiet: colorpicker and loner.', 'I can see but not reach loner.']))
+        # A name that is no group can still be a session.
+        self.assertEqual(await self.say(('overview', {'group': 'spark'})), 'spark says: All 42 tests passed. The slowest took nine seconds.')
+        self.assertIn('could not find', await self.say(('overview', {'group': 'nowhere'})))
+
+    def test_an_overview_is_not_offered_while_a_draft_waits_for_yes(self):
+        def tools(draft):
+            return [t['name'] for t in dialogue.route('x', False, True, draft)['response']['tools']]
+        self.assertIn('overview', tools(None))
+        self.assertIn('overview', tools(dict(session=None, message='Run the tests.')))
+        self.assertNotIn('overview', tools(dict(session=2, message='Run the tests.')))
+
+    async def test_a_quiet_overview(self):
+        self.desk()
+        self.fixture.labels = ['spark']
+        self.fixture.panes = [('spark', 'garden', '')]
+        self.assertEqual(await self.say(('overview', {'group': 'all'})), 'Nobody needs you.\nQuiet: spark in garden.')
+        self.assertFalse(self.call.quoting)
+        self.assertNotIn('inspect', self.fixture.routes)
+
+    async def test_an_overview_survives_a_session_without_an_answer(self):
+        self.busy_desk()
+        self.fixture.replies = dict(spark=None, mrktQA=None)
+        reply = await self.say(('overview', {'group': 'all'}))
+        self.assertIn('mrktQA in infra needs you.\nspark in garden has finished.\nWorking', reply)
+
+    def test_a_headline_is_short(self):
+        self.assertEqual(headline('Done. Tests pass. What next?'), 'What next?')
+        self.assertEqual(headline('## Result\n\nAll tests are green. More follows.'), 'Result. All tests are green.')
+        self.assertEqual(headline('Done.'), 'Done.')
+        long = headline('word ' * 40)
+        self.assertEqual(len(long.split()), 23)
+        self.assertTrue(long.endswith('and so on.'))
 
     async def test_nothing_waiting_is_said_plainly(self):
         self.assertIn('waiting', await self.say(('list_windows', {'filter': 'waiting'})))
