@@ -189,6 +189,7 @@ class Gate:
                         if mode == 'natural':
                             draft = call.draft
                             result['outcome'] = call.outcome
+                            result['asked'] = call.asked and call.asked['heard']
                             # Facts to answer from, not a line to read out.
                             result['question'] = call.facts is not None
                             if call.dropped:

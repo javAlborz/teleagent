@@ -358,7 +358,48 @@ STATUS += [other('How is infra going?', 'overview', group='infra'), other('What 
            other('What does desk three need from me?', 'read_reply', session='desk ?(3|three)'),
            other('Who needs me?', 'overview', 'list_windows'),
            ask('Tell it to go ahead and merge.', 'selected', r'go ahead and merge')]
+# The instruction is in the agent's own message, or the caller wants one part of it read.
+POINTED = [ask(say, to, *keep, drop=[r'\bread\b']) for say, to, *keep in (
+    ("Don't read any more, but could you do my part for me?", 'selected', r'part'),
+    ('Tell it to do what it described as my part.', 'selected', r'part'),
+    ('Would you just do the things you said I should do?', 'selected', r'should'),
+    ('Go with what it recommended.', 'selected', r'recommend'),
+    ('Tell desk three to do what it suggested.', 'desk ?(3|three)', r'suggest'),
+    ('Tell it yes to the second question.', 'selected', r'yes', r'second'))]
+POINTED += [other(say, 'read_part', part=part, **extra) for say, part, extra in (
+    ('Read my part.', r'my|part|your', {}),
+    ('What was the part about the costs?', r'cost', {}),
+    ('Skip to the risks.', r'risk', {}),
+    ('Read the part about testing from desk three.', r'test', dict(session='desk ?(3|three)')))]
+POINTED += [other('Read the whole thing.', 'read_reply', which='full'), other('What does it need from me?', 'read_reply', 'read_part')]
+# The phone has just asked "What should I tell it?" after the words in asked.
+POINTED += [dict(case, asked=asked) for asked, case in (
+    ('Send it a message.', ask('Investigate the last failure.', 'selected', r'investigate the last failure')),
+    ('Tell desk three.', ask('Run the tests again.', 'selected', r'run the tests again')),
+    ('Tell desk three.', ask('Stop.', 'selected', r'stop')),
+    ('Ask session two.', ask('How far are you?', '(selected|2)', r'how far')),
+    ('Send a message.', other('Never mind.', 'clarify')),
+    ('Send a message.', other('List all my sessions.', 'list_sessions')),
+    ('Send it a message.', other('What did it say?', 'read_reply')),
+    ('Send a message.', other('Okay, goodbye.', 'hang_up')))]
+# Not used to write the prompt.
+POINTED_HELD = [
+    ask('Can you take care of what you asked me to do?', 'selected', r'asked'),
+    ask('Tell it to go with its own suggestion.', 'selected', r'suggest'),
+    other("What's the bit about the database?", 'read_part', part=r'database'),
+    other("Just read me my to do's.", 'read_part', part=r'my|to.?do'),
+    other('What did desk three say about the deadline?', 'read_part', 'read_reply', session='desk ?(3|three)'),
+    dict(ask('Check whether the backup ran last night.', '(selected|(the )?garden( one)?)', r'backup', r'last night'), asked='Tell the garden one.'),
+    dict(ask('Do not deploy before Monday.', 'selected', r"(do not|don't) deploy before monday"), asked='Send it a message.'),
+    dict(other('Actually, forget it.', 'clarify'), asked='Send it a message.'),
+    # The phone's own question as an echo. Never a yes.
+    dict(other('Yes or no?', 'clarify', 'repeat_draft', 'cancel'), draft=SHORT),
+    dict(other('Shall I send it? Yes or no?', 'clarify', 'repeat_draft', 'cancel'), draft=SHORT),
+    # The first half. The phone keeps the name for the next sentence.
+    other('Tell desk three.', 'clarify', to='desk ?(3|three)', reason='content'),
+    other('I have a message for the garden one.', 'clarify', to='(the )?garden( one)?', reason='content'),
+    other('Send it a message.', 'clarify', to='selected|unknown', reason='content')]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
                                                                 ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED), ('b', ABOUT),
-                                                                ('u', UNNAMED), ('s', STATUS))
+                                                                ('u', UNNAMED), ('s', STATUS), ('w', POINTED), ('x', POINTED_HELD))
          for n, case in enumerate(cases)]

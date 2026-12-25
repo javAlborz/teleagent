@@ -153,7 +153,7 @@ class Output:
         self.speaking = False
         self.item = None
         self.played = 0
-        self.draft = None
+        self.draft = self.asked = None
         self.reading = None
         self.read = None
         self.unsaid = ''
@@ -207,7 +207,7 @@ class Output:
         check(response['item'] == self.pending and self.pending is not None)
         self.pending = None
         self.selected = response.get('selected') is True
-        self.draft = response.get('draft')
+        self.draft, self.asked = response.get('draft'), response.get('asked')
         reply = response['reply']
         # The caller asked for it first.
         self.news = {k: news for k, news in self.news.items() if not news.endswith(reply)}
@@ -340,7 +340,7 @@ class Output:
                 if self.mode == 'natural':
                     if self.committed:
                         draft = self.draft and {k: self.draft[k] for k in ('session', 'message')}
-                        await ws.send(json.dumps(route(item, self.selected, True, draft)))
+                        await ws.send(json.dumps(route(item, self.selected, True, draft, self.asked)))
                         if draft and draft['session']:
                             await ws.send(json.dumps(quote(item)))
                     else:
