@@ -246,7 +246,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(fresh.target)
         self.assertIn('Session 1 codex Test two', await fresh.respond('e', 'list sessions'))
 
-    async def test_read_timeout_keeps_the_selection_and_distinguishes_empty_history(self):
+    async def test_read_timeout_names_the_session_and_keeps_the_selection(self):
         await self.call.respond('a', 'Select session one')
         target = self.call.target
         request = self.channel.request

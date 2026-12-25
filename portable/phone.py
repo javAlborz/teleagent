@@ -753,10 +753,12 @@ class Call:
                     if state == 'outcome_unknown':
                         return UNCERTAIN
                 elif action == 'read':
-                    if state == 'unavailable' and not reply.get('read_failed'):
+                    if state == 'unavailable':
+                        # The host says the same for an empty history and a session that did not respond.
                         if not natural:
                             return 'Selection or reply unavailable.'
-                        return f"I see no recent message from {row['label']}. It may still be working."
+                        return (f"I see no recent message from {row['label']}. It may still be working, "
+                                'or it is not answering. Try again in two minutes.')
                     check(state == 'reply')
                 else:
                     check(state == 'selected')

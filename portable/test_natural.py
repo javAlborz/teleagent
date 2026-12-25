@@ -308,7 +308,8 @@ class Drafts(test_sessions.RelayTests):
 
         self.agent.rpc = timeout
         reply = await self.read(session='3')
-        self.assertEqual(reply, f'{self.fixture.labels[2]} is not answering right now. Try again in two minutes.')
+        self.assertEqual(reply, f'I see no recent message from {self.fixture.labels[2]}. It may still be working, '
+                                'or it is not answering. Try again in two minutes.')
         self.assertIsNone(self.call.target)
         self.assertFalse(self.fixture.sent)
 
