@@ -88,6 +88,8 @@ name they said."""
 FOLLOW = """follow_up: a question about the list or status this phone just gave, or about what "you" said.
 Use it for "is that all", "are they just those two", "which of those are Claude", "which ones
 have no group", "how many is that" and "what was the last one you said".
+overview: "how is everything going", "what's the status", "any news", "what are my agents doing", "give me an
+update", with group "all". "How is infra going" and "what is happening in media" are overview with that name as the group.
 """
 REASONS = {
     'several': 'One session and one instruction at a time, please.',
@@ -156,6 +158,8 @@ SPOKEN = dict(SCHEMA, instruct=('Prepare an instruction for one agent.', {
         'heard': {'type': 'string', 'minLength': 1, 'maxLength': 400}}),
     hang_up=('End this call. Only for goodbye, hang up or a similar farewell.', {
         'heard': {'type': 'string', 'minLength': 1, 'maxLength': 400}}))
+SPOKEN['overview'] = ('State of every session, or of one group, with the news from each.', {'group': dict(
+    LABEL, description='all, or the whole name of one group.')})
 del SPOKEN['send_instruction']
 for _name in ('read_reply', 'select_session'):
     # The controller finds a spoken name in its own list. The model never picks a number for it.
@@ -287,6 +291,7 @@ def decode(name, raw, natural=False):
         'delivery_status': ('delivery', None, None),
         'hang_up': ('hangup', None, args.get('heard')),
         'follow_up': ('explain', None, args.get('heard')),
+        'overview': ('overview', None, args.get('group')),
         'clarify': ('clarify', None, args.get('reason')),
         'recipient': ('recipient', None, args.get('to')),
     }[name]
@@ -304,7 +309,7 @@ def route(item, selected, natural=False, draft=None):
             tools = dict({k: v for k, v in SPOKEN.items() if k != 'clarify'}, **ANSWERS)
         phone = PHONE.replace('@FOLLOW@', FOLLOW)
         if draft and draft['session']:
-            del tools['follow_up']
+            del tools['follow_up'], tools['overview']
             phone = PHONE.replace('@FOLLOW@', '').replace(' or a name alone, with\nnothing waiting, ', ' alone, with nothing waiting,\n')
         rules, tools = NATURAL + rules + phone, functions(tools)
     return {'type': 'response.create', 'response': {

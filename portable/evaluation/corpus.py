@@ -342,7 +342,17 @@ UNNAMED = [ask(say, '(unknown|selected)', *keep, selected=False) for say, *keep 
 UNNAMED += [dict(other(say, 'read_reply', session='selected'), selected=False) for say in (
     'What did you find out?', 'Are you done yet?', 'What happened with the tests?', 'What do you need from me?',
     'Did it work?', 'What is the result?')]
+# One answer about every session, and its neighbours.
+STATUS = [other(say, 'overview', group='all') for say in (
+    'How is everything going?', 'Any news?', 'What are my agents doing?', 'Give me an update.', "What's the status?",
+    'Is anyone waiting for me?')]
+STATUS[5]['want'].append('list_windows')
+STATUS += [other('How is infra going?', 'overview', group='infra'), other('What is happening in media?', 'overview', group='media'),
+           other('How is it going?', 'read_reply', 'overview'), other('What is desk three working on?', 'read_reply', session='desk ?(3|three)'),
+           other('Which windows are waiting?', 'list_windows'), other('List my sessions.', 'list_sessions'),
+           ask('Ask desk three how it is going.', 'desk ?(3|three)', r'going'),
+           ask('Tell infra to give me an update on the backup.', 'infra', r'update', r'backup')]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
                                                                 ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED), ('b', ABOUT),
-                                                                ('u', UNNAMED))
+                                                                ('u', UNNAMED), ('s', STATUS))
          for n, case in enumerate(cases)]
