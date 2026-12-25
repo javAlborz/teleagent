@@ -245,9 +245,27 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(fresh.target)
         self.assertIn('Session 1 codex Test two', await fresh.respond('e', 'list sessions'))
 
+    async def test_read_timeout_keeps_the_selection_and_distinguishes_empty_history(self):
+        await self.call.respond('a', 'Select session one')
+        target = self.call.target
+        request = self.channel.request
+
+        async def timeout(data, live):
+            if data['action'] == 'read':
+                raise TimeoutError()
+            return await request(data, live)
+
+        with patch.object(self.channel, 'request', timeout):
+            reply = await self.call.respond('b', 'Read session two')
+        self.assertEqual(reply, f'{self.fixture.labels[1]} is not answering right now. Try again in two minutes.')
+        self.assertEqual(self.call.target, target)
+        self.fixture.reply = None
+        self.assertEqual(await self.call.respond('c', 'Read it'), 'Selection or reply unavailable.')
+
     async def test_ambiguous_never_retried(self):
         self.fixture.uncertain = True
-        self.assertIn('uncertain', await self.call.respond('a', 'Tell session one: hello'))
+        self.assertEqual(await self.call.respond('a', 'Tell session one: hello'),
+                         'Delivery is uncertain. Check the original session. Do not retry automatically.')
         self.assertEqual(self.fixture.routes[-2:], ['forward', 'result'])
         again = Call(self.ledger, self.channel, True, lambda: True)
         self.assertIn('Duplicate', await again.respond('b', 'Tell session one: hello'))
