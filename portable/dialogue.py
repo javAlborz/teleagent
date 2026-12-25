@@ -84,6 +84,9 @@ first" are phone settings, never instructions. "Session three" or a name alone, 
 nothing waiting, is select_session. "What did garden say" and "what is garden doing" are read_reply for garden.
 For read_reply and select_session give the session number as digits, "selected", or the whole
 name they said."""
+# Without a selection a question to "you" is about all sessions.
+NOBODY = """
+"What do you need from me", "are you done yet" and "what is the result" are overview with group "all"."""
 # Not while a draft waits for a yes. A question then is about the draft.
 FOLLOW = """follow_up: a question about the list or status this phone just gave, or about what "you" said.
 Use it for "is that all", "are they just those two", "which of those are Claude", "which ones
@@ -312,6 +315,8 @@ def route(item, selected, natural=False, draft=None):
             del tools['follow_up'], tools['overview']
             phone = PHONE.replace('@FOLLOW@', '').replace(' or a name alone, with\nnothing waiting, ', ' alone, with nothing waiting,\n')
         rules, tools = NATURAL + rules + phone, functions(tools)
+        if not selected and not (draft and draft['session']):
+            rules += NOBODY
     return {'type': 'response.create', 'response': {
         'conversation': 'none', 'metadata': {'turn': item}, 'output_modalities': ['text'],
         'input': [{'type': 'item_reference', 'id': item}],

@@ -146,7 +146,7 @@ class Drafts(test_sessions.RelayTests):
         os.environ.pop('PHONE_DEFAULT_SESSION', None)
         for env in ({}, {'PHONE_DEFAULT_SESSION': ''}):
             with patch.dict(os.environ, env):
-                self.assertEqual(await self.read(), 'Session unavailable. Ask for the current list.')
+                self.assertIn('State unknown: ', await self.read())
                 self.assertEqual(await self.say(ask('unknown', 'Check it.')), 'Which session should get it?')
         os.environ['PHONE_DEFAULT_SESSION'] = 'Skyberry'
         self.assertEqual(await self.call.respond('cmd', 'Read it'), 'Session unavailable. Ask for the current list.')
@@ -605,6 +605,33 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('overview', tools(None))
         self.assertIn('overview', tools(dict(session=None, message='Run the tests.')))
         self.assertNotIn('overview', tools(dict(session=2, message='Run the tests.')))
+        # The hint for questions about no session follows the same rule and needs an empty selection.
+        for selected, draft, hint in ((False, None, True), (True, None, False), (False, dict(session=None, message='Go.'), True),
+                                      (False, dict(session=2, message='Go.'), False)):
+            rules = dialogue.route('x', selected, True, draft)['response']['instructions']
+            self.assertEqual('are you done yet' in rules, hint)
+
+    async def test_a_question_about_no_session_gets_the_overview(self):
+        self.busy_desk()
+        overview = await self.say(('overview', {'group': 'all'}))
+        for question in (('read_reply', {'session': 'selected', 'which': 'last'}),
+                         ('follow_up', {'heard': 'What do you need from me?'})):
+            call = Call(self.ledger, self.channel, False, lambda: True)
+            self.assertEqual(await self.say(question, call=call), overview)
+            self.assertIsNone(call.facts)
+        # Later in a call the question is about what was just said.
+        self.assertIn('The phone last read out', await self.say(('follow_up', {'heard': 'Which ones?'}), call=call))
+        read = lambda which: self.say(('read_reply', {'session': 'selected', 'which': which}), call=call)
+        for which in ('full', 'next', 'previous'):
+            self.assertEqual(await read(which), 'Which session should I read?')
+        self.assertNotIn('Which session', await read('rest'))
+        # A selected session is still what "it" means.
+        await self.say(('select_session', {'session': 'spark'}), call=call)
+        self.assertIn('spark says', await read('last'))
+        self.assertFalse(self.fixture.sent)
+        # The other modes keep their fixed answer.
+        plain = Call(self.ledger, self.channel, False, lambda: True)
+        self.assertEqual(await plain.respond('x', 'Read it'), 'Session unavailable. Ask for the current list.')
 
     async def test_a_quiet_overview(self):
         self.desk()

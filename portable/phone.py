@@ -348,6 +348,7 @@ class Call:
         self.quoting = False
         # What the phone last said itself and the windows it saw, for a question about them.
         self.said = self.windows = self.facts = None
+        self.answered = False
         # One request at a time on the session link.
         self.line = asyncio.Lock()
         self.closed = False
@@ -605,6 +606,7 @@ class Call:
         reply = await self.act(item, text, **how)
         if self.facts is None:
             self.said = None if self.quoting else reply
+            self.answered = True
         return reply
 
     async def act(self, item, text, *, tool=None, direct=False, words=None, turn=None,
@@ -708,6 +710,12 @@ class Call:
                     return (f"No window is {' or '.join(sorted(filters))}. "
                             f"I can see {several(len(self.windows), 'window')}.")
                 return self.present(names or ['No matching windows.'], size=whole)
+            if natural and slot is None and self.target is None and not os.getenv('PHONE_DEFAULT_SESSION'):
+                # "What do you need from me" at the start of a call, or "what is the result" about no session.
+                if action == 'read' and arg == 'last' or action == 'explain' and not self.answered:
+                    action, arg = 'overview', 'all'
+                elif action == 'read' and arg != 'rest':
+                    return 'Which session should I read?'
             if action == 'overview':
                 everything = flat(arg) in ('all', 'everything', 'everyone', 'allsessions', 'allgroups')
                 reply = await self.overview(item, None if everything else arg)

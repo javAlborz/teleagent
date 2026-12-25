@@ -416,6 +416,9 @@ work is complete. The check reads the session's history and uses no model.
 Long replies start with about sixty words. Links and code blocks are named,
 not spelled out. The full reply includes the code.
 
+A question about no session in particular, such as “what do you need from me?”
+when nothing is selected, gets the same overview.
+
 The overview matches a tmux window to a session by its name, only to describe
 it. Sending never relies on that. Sessions it can see but not reach are named
 at the end.
