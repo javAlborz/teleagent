@@ -270,8 +270,27 @@ class Drafts(test_sessions.RelayTests):
             self.assertIn('uncertain', await self.say(answer('Yes.')))
         self.assertEqual(len(self.fixture.sent), 2)
 
-    async def test_length_and_settings(self):
-        self.assertIn('too long', await self.say(ask('2', 'a ' * 201 + 'b')))
+    async def test_instruction_length_feedback(self):
+        # The limit is in characters. The same space fits more short words.
+        exact = 'test ' * 79 + 'tests'
+        self.assertIn('Shall I send it?', await self.say(ask('2', exact)))
+        for message, count, capacity in [(exact + '.', 80, 79), ('a ' * 201 + 'b', 202, 200)]:
+            reply = await self.say(ask('2', message))
+            self.assertIn('Nothing was sent.', reply)
+            self.assertIn('too long', reply)
+            self.assertIn('400 characters', reply)
+            self.assertIn(f'about {count} words', reply)
+            self.assertIn(f'about {capacity} words', reply)
+            self.assertIsNone(self.call.draft)
+            self.assertIn('Nothing is waiting', await self.say(answer('Yes.')))
+        reply = await self.say(ask('2', 'x' * 401))
+        self.assertIn('1 word.', reply)
+        self.assertIn('about 66 typical words', reply)
+        self.assertIn('Nothing is waiting', await self.say(answer('Yes.')))
+        self.assertNotIn('prepare', self.fixture.routes)
+        self.assertFalse(self.fixture.sent)
+
+    async def test_settings(self):
         await self.say(('settings', {'option': 'names'}))
         self.assertIn('Saved', await self.say(('settings', {'option': 'keep'})))
         self.assertIn('One session', await self.say(('clarify', {'reason': 'several', 'heard': 'Both.'})))

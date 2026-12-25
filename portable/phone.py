@@ -408,8 +408,14 @@ class Call:
     async def propose(self, to, message, previous):
         """Hold an instruction until the caller has heard it and agreed. Nothing is submitted."""
         message = plain(message.replace('\u2019', "'"))
-        if len(message) > 400:
-            return 'That is too long to read back. Please give it in shorter parts.'
+        limit = 400
+        if len(message) > limit:
+            words = len(message.split())
+            capacity = limit * words // len(message)
+            # If even one average word won't fit, estimate with five letters and a space.
+            estimate = several(capacity, 'word') + ' of that length' if capacity else f'{limit // 6} typical words'
+            return (f"Nothing was sent. Your instruction was too long at about {several(words, 'word')}. "
+                    f"The limit is {limit} characters, about {estimate}.")
         rows = await self.lookup()
         check(self.live())
         slot, reply = None, None
