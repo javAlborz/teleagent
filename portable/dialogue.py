@@ -77,13 +77,18 @@ is doing is read_reply, for "selected" unless they name a session. Choose which:
 - next: "wait for the reply and read it to me", "tell me when it answers".
 - rest: "read the rest", "go on", "keep reading".
 - full: "read the full reply", "read all of it".
-"Which agents need me" is list_windows waiting. A window is
+@FOLLOW@"Which agents need me" is list_windows waiting. A window is
 status only. Finding a project or agent by name is search_sessions. "Did my message
 arrive" is delivery_status. "Keep these settings", "undo that change", "names only" and "waiting windows
-first" are phone settings, never instructions. "Session three" alone, with nothing waiting,
-is select_session. "What did garden say" and "what is garden doing" are read_reply for garden.
+first" are phone settings, never instructions. "Session three" or a name alone, with
+nothing waiting, is select_session. "What did garden say" and "what is garden doing" are read_reply for garden.
 For read_reply and select_session give the session number as digits, "selected", or the whole
 name they said."""
+# Not while a draft waits for a yes. A question then is about the draft.
+FOLLOW = """follow_up: a question about the list or status this phone just gave, or about what "you" said.
+Use it for "is that all", "are they just those two", "which of those are Claude", "which ones
+have no group", "how many is that" and "what was the last one you said".
+"""
 REASONS = {
     'several': 'One session and one instruction at a time, please.',
     'discussion': 'Okay. Tell me when you want something sent.',
@@ -147,6 +152,8 @@ SPOKEN = dict(SCHEMA, instruct=('Prepare an instruction for one agent.', {
     'message': {'type': 'string', 'minLength': 1, 'maxLength': 4000}}),
     clarify=('Nothing to send or do yet.', {
         'heard': {'type': 'string', 'minLength': 1, 'maxLength': 400}, 'reason': choices(*REASONS)}),
+    follow_up=('Answer a question about the list or status this phone just gave.', {
+        'heard': {'type': 'string', 'minLength': 1, 'maxLength': 400}}),
     hang_up=('End this call. Only for goodbye, hang up or a similar farewell.', {
         'heard': {'type': 'string', 'minLength': 1, 'maxLength': 400}}))
 del SPOKEN['send_instruction']
@@ -279,6 +286,7 @@ def decode(name, raw, natural=False):
         'preview_session_settings': ('preview', slot, None),
         'delivery_status': ('delivery', None, None),
         'hang_up': ('hangup', None, args.get('heard')),
+        'follow_up': ('explain', None, args.get('heard')),
         'clarify': ('clarify', None, args.get('reason')),
         'recipient': ('recipient', None, args.get('to')),
     }[name]
@@ -294,7 +302,11 @@ def route(item, selected, natural=False, draft=None):
             rules = (PENDING if draft['session'] else OPEN) % json.dumps(draft['message'] if not draft['session']
                                                                        else draft)
             tools = dict({k: v for k, v in SPOKEN.items() if k != 'clarify'}, **ANSWERS)
-        rules, tools = NATURAL + rules + PHONE, functions(tools)
+        phone = PHONE.replace('@FOLLOW@', FOLLOW)
+        if draft and draft['session']:
+            del tools['follow_up']
+            phone = PHONE.replace('@FOLLOW@', '').replace(' or a name alone, with\nnothing waiting, ', ' alone, with nothing waiting,\n')
+        rules, tools = NATURAL + rules + phone, functions(tools)
     return {'type': 'response.create', 'response': {
         'conversation': 'none', 'metadata': {'turn': item}, 'output_modalities': ['text'],
         'input': [{'type': 'item_reference', 'id': item}],

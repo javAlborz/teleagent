@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from dialogue import HELP, REASONS, added, agreed, decode, leaving, needs_quote, redirected
-from behavior import Preferences, change
+from behavior import Preferences, Profile, change
 from inventory import check, encode
 from owner import plain
 
@@ -60,13 +60,25 @@ class Draft(NamedTuple):
                 f'Shall I send it{again[1]}{note[1]}?')
 
 
+def flat(text):
+    """Compare names as spoken. "Desk three" is the session called desk3."""
+    text = re.sub(r'\b(?:' + '|'.join(WORDS) + r')\b', lambda m: str(WORDS.index(m[0])), text.casefold())
+    return re.sub('[^a-z0-9]', '', text)
+
+
+def several(count, thing):
+    return f'{count} {thing}' + ('' if count == 1 else 's')
+
+
+def ungrouped(rows):
+    """Say which sessions the group list leaves out. Codex does not prove its window."""
+    kinds = [row['provider'].capitalize() for row in rows if row and not row['groups']]
+    return ' '.join(f"{several(kinds.count(k), k + ' session')} {'has' if kinds.count(k) == 1 else 'have'} "
+                    'no confirmed group.' for k in sorted(set(kinds)))
+
+
 def named(name, rows):
     """Find sessions by a spoken name. The readback always states which one was found."""
-    def flat(text):
-        # "Desk three" is the session called desk3.
-        text = re.sub(r'\b(?:' + '|'.join(WORDS) + r')\b', lambda m: str(WORDS.index(m[0])), text.casefold())
-        return re.sub('[^a-z0-9]', '', text)
-
     short = re.sub(r'\b(?:the|my|agent|session|project|group|one)\b', ' ', name.casefold())
     wanted = [w for w in dict.fromkeys([flat(short), flat(name)]) if len(w) > 2 and flat(short)]
     fields = {}
@@ -307,6 +319,8 @@ class Call:
         self.watches = {}
         self.polls = 0
         self.quoting = False
+        # What the phone last said itself and the windows it saw, for a question about them.
+        self.said = self.windows = self.facts = None
         # One request at a time on the session link.
         self.line = asyncio.Lock()
         self.closed = False
@@ -369,13 +383,27 @@ class Call:
         watch.update(seen=text, new=True)
         return f"New message from session {watch['slot']}. " + self.tell(watch, reply, 'last')
 
-    def present(self, lines, offset=0):
-        self.page = lines, offset
-        size = self.preferences.current.page
+    def present(self, lines, offset=0, size=None):
+        size = size or self.preferences.current.page
+        self.page = lines, offset, size
         result = lines[offset:offset + size]
         if len(lines) > offset + size:
             result = result + ['Say next page for more.']
         return '\n'.join(result)
+
+    def explain(self, rows):
+        """Everything the voice may use to answer a question about the last list. No agent's words."""
+        lines = [f'The phone last said: {self.said}' if self.said else 'The phone last read out what an agent wrote.',
+                 f"All {several(sum(map(bool, rows)), 'session')}, as number, name, kind, groups:"]
+        for i, row in enumerate(rows, 1):
+            if row:
+                lines.append(f"{i}, {row['label']}, {row['provider']}, "
+                             + (', '.join(row['groups']) or 'group not confirmed')
+                             + (', selected' if row['target'] == self.target else ''))
+        if self.windows is not None:
+            lines.append(f"All {several(len(self.windows), 'window')}. A window is not matched to a session:")
+            lines += [f"{w['label']}, {w['agent']}, {', '.join(w['states'])}" for w in self.windows]
+        return '\n'.join(lines)[:4000]
 
     async def propose(self, to, message, previous):
         """Hold an instruction until the caller has heard it and agreed. Nothing is submitted."""
@@ -479,14 +507,21 @@ class Call:
         if action == 'clarify':
             self.puzzled = puzzled + 1 if arg == 'unclear' else 0
             return HELP if self.puzzled > 1 else REASONS[arg], None
-        if draft and action in ('list', 'groups', 'group', 'search', 'page', 'current'):
+        if draft and action in ('list', 'groups', 'group', 'search', 'page', 'current', 'explain'):
             # Looking up a recipient keeps the wording. A new key makes a later yes read it again.
             self.draft = draft._replace(key=secrets.token_hex(8))
         self.dropped = draft is not None and self.draft is None
         return None, None
 
-    async def respond(self, item, text, *, tool=None, direct=False, words=None, turn=None,
-                      natural=False, read=None):
+    async def respond(self, item, text, **how):
+        self.facts = None
+        reply = await self.act(item, text, **how)
+        if self.facts is None:
+            self.said = None if self.quoting else reply
+        return reply
+
+    async def act(self, item, text, *, tool=None, direct=False, words=None, turn=None,
+                  natural=False, read=None):
         check(self.live() and not self.busy and re.fullmatch('[a-zA-Z0-9_-]{1,128}', item))
         check(item not in self.seen and len(self.seen) < 200)
         self.seen.add(item)
@@ -562,12 +597,13 @@ class Call:
             if action == 'page':
                 if self.page is None:
                     return 'List sessions, groups or windows first.'
-                lines, offset = self.page
-                size = self.preferences.current.page
+                lines, offset, size = self.page
                 shift = {'previous page': -size, 'repeat page': 0}.get(arg, size)
                 if not 0 <= offset + shift < len(lines):
                     return 'No more pages in that direction.'
-                return self.present(lines, offset + shift)
+                return self.present(lines, offset + shift, size)
+            # A list is read in one go unless the caller chose other settings.
+            whole = 12 if natural and self.preferences.current == Profile() else None
             if action == 'help':
                 return ('Say list groups, sessions in a group, next page, waiting windows, select session two, '
                         'read session two, or tell session two followed by a message. '
@@ -579,8 +615,12 @@ class Call:
                     filters.add('working')
                 check(self.live())
                 rows = [w for w in result['windows'] if not filters or filters.intersection(w['states'])]
+                self.windows = result['windows']
                 names = self.preferences.current.windows(rows)
-                return self.present(names or ['No matching windows.'])
+                if natural and not names and filters:
+                    return (f"No window is {' or '.join(sorted(filters))}. "
+                            f"I can see {several(len(self.windows), 'window')}.")
+                return self.present(names or ['No matching windows.'], size=whole)
             rows = await self.lookup()
             check(self.live())
             if type(slot) is str:
@@ -588,6 +628,9 @@ class Call:
                 if slot is None:
                     return question.replace('Which number should get it?', 'Say list sessions to hear the names.').replace(
                         'Which number?', 'Ask again with the number.')
+            if action == 'explain':
+                self.facts = self.explain(rows)
+                return self.facts
             if action == 'current':
                 for i, row in enumerate(rows, 1):
                     if row and row['target'] == self.target:
@@ -610,14 +653,25 @@ class Call:
                     if row:
                         for group in set(row['groups']):
                             counts[group] = counts.get(group, 0) + 1
-                return self.present([f'{g}, {counts[g]}' for g in sorted(counts, key=str.casefold)]
-                                    or ['No verified groups.'])
+                order = sorted(counts, key=str.casefold)
+                if natural:
+                    lines = [several(len(order), 'confirmed group') + '.'] if order else []
+                    lines += [f"{g}, {several(counts[g], 'session')}." for g in order]
+                    lines += [text for text in [ungrouped(rows)] if text]
+                else:
+                    lines = [f'{g}, {counts[g]}' for g in order]
+                return self.present(lines or ['No verified groups.'], size=whole)
             if action in ('list', 'group', 'search'):
                 lines = []
+                found = named(arg, rows) if natural and action == 'search' else []
                 for i, row in enumerate(rows, 1):
                     if row is None:
                         continue
-                    if action == 'search':
+                    if natural and action == 'search':
+                        matches = i in found
+                    elif natural and action == 'group':
+                        matches = any(flat(group) == flat(arg) for group in row['groups'])
+                    elif action == 'search':
                         matches = any(arg.casefold() in field.casefold()
                                       for field in [row['label'], *row['groups']])
                     else:
@@ -627,12 +681,20 @@ class Call:
                         name = f"{row['provider']} {row['label']}"
                         groups = ' in ' + ', '.join(row['groups']) if row['groups'] else ''
                         selected = ' selected' if row['target'] == self.target else ''
-                        if self.preferences.current.detail == 'names':
+                        if whole and action == 'list':
+                            lines.append(f"{i}, {row['label']}{',' + selected if selected else ''}.")
+                        elif self.preferences.current.detail == 'names':
                             lines.append(f"Session {i} {row['label']}{selected}")
                         else:
                             lines.append(f'Session {i} {name}{groups}{selected}')
+                if natural and not lines and action == 'search':
+                    return f'I found no session called {arg}. Say list sessions to hear the names.'
+                if natural and not lines and action == 'group':
+                    return f'No session is confirmed in {arg}. {ungrouped(rows)}'.strip()
+                if whole and action == 'list' and lines:
+                    lines.insert(0, several(len(lines), 'session') + '.')
                 return self.present(lines or ['No matching sessions.' if action != 'list'
-                                              else 'No enrolled sessions available.'])
+                                              else 'No enrolled sessions available.'], size=whole)
             if natural and action == 'read' and arg == 'rest':
                 # Go on with what the caller just heard, even if another session is selected.
                 row = self.rest and self.rest[0]

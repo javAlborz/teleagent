@@ -282,7 +282,7 @@ AFTER = [
     other('Can you summarize what it is working on?', 'read_reply', 'clarify', session='selected'),
     other('Okay, thank you. Can you go to the next page?', 'page'),
     other('How does it look now?', 'read_reply', **LAST),
-    other('What sessions do I have in Claude?', 'list_sessions', 'search_sessions', 'sessions_in_group'),
+    other('What sessions do I have in Claude?', 'list_sessions', 'search_sessions', 'sessions_in_group', 'follow_up'),
     other('Read the rest.', 'read_reply', session='selected', which='rest'),
     other('Keep reading.', 'read_reply', session='selected', which='rest'),
     other('Read me the full reply.', 'read_reply', session='selected', which='full'),
@@ -310,6 +310,25 @@ ADDED = [reply(say, 'instruct', draft=SHORT, to='(4|selected)', keep=[r'run the 
     ('Do not push the branch.', r"(not|don't) push"))]
 ADDED += [reply('Yes, but I was talking to Tom.', 'clarify', draft=SHORT),
           reply('Okay, but what does it do?', 'clarify', 'repeat_draft', draft=SHORT)]
+# Questions about what the phone itself just said, and names as the owner says them.
+ABOUT = [other(say, 'follow_up') for say in (
+    'Are they just those two groups?', 'Is that all of them?', 'Which of those are Claude?', 'How many is that?',
+    'Which one was number four again?', 'And which ones have no group?', 'So nothing is waiting for me?',
+    'Is desk C in that list?', 'What was the last one you said?', 'Are any of those in main?')]
+# Looking the name up answers this one as well.
+ABOUT[7]['want'].append('search_sessions')
+ABOUT += [
+    other('Desk C.', 'search_sessions', 'select_session', 'read_reply'),
+    other('Find desk C.', 'search_sessions'),
+    other('Can you look for a session called color picker?', 'search_sessions'),
+    other('List my groups.', 'list_groups'),
+    other('What groups are there?', 'list_groups'),
+    other('Are there any waiting windows?', 'list_windows'),
+    other('Which sessions are in main?', 'sessions_in_group', 'search_sessions'),
+    other('List the sessions again.', 'list_sessions', 'page'),
+    other('What is desk C working on?', 'read_reply', session='desk (c|see|sea)'),
+    ask('Ask desk C if that is all it needs.', 'desk (c|see|sea)', r'all', r'need'),
+]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
-                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED))
+                                                                ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED), ('b', ABOUT))
          for n, case in enumerate(cases)]

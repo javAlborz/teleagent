@@ -169,6 +169,8 @@ class Gate:
                         if mode == 'natural':
                             draft = call.draft
                             result['outcome'] = call.outcome
+                            # Facts to answer from, not a line to read out.
+                            result['question'] = call.facts is not None
                             if call.dropped:
                                 result['reply'] = 'I dropped the waiting draft. ' + result['reply']
                             result['draft'] = draft and dict(key=draft.key, session=draft.session,

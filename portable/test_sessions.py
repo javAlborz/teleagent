@@ -30,6 +30,8 @@ class Synthetic:
         self.sent = []
         self.labels = ['Test one', 'Test two']
         self.provider = 'codex'
+        # Providers and groups by label. By default every session is in Garden.
+        self.kinds, self.grouped = {}, None
         self.uncertain = False
         self.drift = False
         self.on_prepare = lambda: None
@@ -44,9 +46,11 @@ class Synthetic:
         if route == 'health':
             return dict(ready=not self.revoked, deliveryPolicy='native-session-permissions-v1')
         if route == 'context':
-            return dict(groups=[dict(id='g1', name='Garden')], sessions=[
-                dict(id='test_' + label, label=label, provider=self.provider, groupIds=['g1'])
-                for label in self.labels])
+            names = ['Garden'] if self.grouped is None else sorted(set(self.grouped.values()))
+            return dict(groups=[dict(id='g' + name, name=name) for name in names], sessions=[
+                dict(id='test_' + label, label=label, provider=self.kinds.get(label, self.provider),
+                     groupIds=['gGarden'] if self.grouped is None else ['g' + self.grouped[label]]
+                     if label in self.grouped else []) for label in self.labels])
         if route == 'windows':
             return dict(windows=[dict(name='Demo', groups=['Garden'], panes=[
                 dict(agent='claude', flags=dict(working=False, waiting=True, unread=True))])])
@@ -56,7 +60,7 @@ class Synthetic:
         if route == 'inspect':
             label = body['id'][5:]
             check(label in self.labels)
-            result = dict(id=body['id'], label=label, provider=self.provider, activeTurnId='turn',
+            result = dict(id=body['id'], label=label, provider=self.kinds.get(label, self.provider), activeTurnId='turn',
                           sessionFingerprint='a' * 64)
             if body['history']:
                 check(body['selection']['role'] == 'assistant')
