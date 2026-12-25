@@ -381,6 +381,14 @@ configured. The provider still receives audio and returns text arguments.
 
 With `natural`, address an agent the way you would a colleague.
 
+Optionally set `PHONE_DEFAULT_SESSION` on the controller to a session name
+such as `Skyberry`. In natural mode, an instruction with no named recipient
+uses this default and still requires the usual readback and yes. An unnamed
+read uses it only when nothing is selected. “It” still refers to your
+selection and edits keep the draft’s recipient. Exactly one available session
+must match the name ignoring case, or the phone asks which session to use.
+Leave the setting unset or empty to keep the usual behavior.
+
 | Say | What happens |
 |---|---|
 | “Could you ask session three why the tests are failing?” | “To session 3, billing-api: Why are the tests failing? Shall I send it?” |

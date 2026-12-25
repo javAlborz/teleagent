@@ -140,6 +140,61 @@ class Drafts(test_sessions.RelayTests):
         await self.say(answer('Yes.'))
         self.assertEqual(self.fixture.sent, ['Run the linter.'])
 
+    @patch.dict(os.environ)
+    async def test_default_session_is_optional_and_natural_only(self):
+        self.fixture.labels = ['Skyberry']
+        os.environ.pop('PHONE_DEFAULT_SESSION', None)
+        for env in ({}, {'PHONE_DEFAULT_SESSION': ''}):
+            with patch.dict(os.environ, env):
+                self.assertEqual(await self.read(), 'Session unavailable. Ask for the current list.')
+                self.assertEqual(await self.say(ask('unknown', 'Check it.')), 'Which session should get it?')
+        os.environ['PHONE_DEFAULT_SESSION'] = 'Skyberry'
+        self.assertEqual(await self.call.respond('cmd', 'Read it'), 'Session unavailable. Ask for the current list.')
+        self.assertEqual(await self.read(), 'Skyberry says: example.')
+
+    @patch.dict(os.environ, PHONE_DEFAULT_SESSION='skyBERRY')
+    async def test_default_session_draft_still_needs_readback_and_yes(self):
+        self.fixture.labels = ['Fogmint', 'Skyberry']
+        line = 'To session 2, Skyberry: Check it. Shall I send it?'
+        self.assertEqual(await self.say(ask('unknown', 'Check it.')), line)
+        self.assertEqual(await self.say(answer('Yes.'), read=None), line)
+        self.assertNotIn('prepare', self.fixture.routes)
+        self.assertIsNone(self.call.target)
+        self.assertIn('Sent to session 2', await self.say(answer('Yes.')))
+        self.assertEqual(self.fixture.sent, ['Check it.'])
+
+    @patch.dict(os.environ, PHONE_DEFAULT_SESSION='Skyberry')
+    async def test_default_session_reads_without_prior_selection(self):
+        self.fixture.labels = ['Fogmint', 'Skyberry']
+        self.assertEqual(await self.read(), 'Skyberry says: example.')
+        self.assertEqual(self.call.target, self.call.catalog[1])
+        self.assertFalse(self.fixture.sent)
+
+    @patch.dict(os.environ, PHONE_DEFAULT_SESSION='Skyberry')
+    async def test_default_session_respects_selection_and_draft_corrections(self):
+        self.fixture.labels = ['Fogmint', 'Skyberry']
+        await self.say(('select_session', {'session': '1'}))
+        self.assertEqual(await self.read(), 'Fogmint says: example.')
+        self.assertIn('To session 1, Fogmint', await self.say(ask('selected', 'Check it.')))
+        self.assertEqual(await self.say(ask('unknown', 'Do not edit.')),
+                         'To session 1, Fogmint: Check it. Do not edit. Shall I send it?')
+        await self.say(answer('No.', 'no'))
+        self.assertIn('To session 2, Skyberry', await self.say(ask('unknown', 'Start over.')))
+        self.assertFalse(self.fixture.sent)
+
+    @patch.dict(os.environ, PHONE_DEFAULT_SESSION='Skyberry')
+    async def test_default_session_requires_one_exact_live_name(self):
+        near = ['Sky-berry', 'Skyberri']
+        self.fixture.labels = near + ['Skyberry']
+        await self.say(('list_sessions', {}))
+        # A duplicate that joins after numbering still makes the default ambiguous.
+        for labels in (near + ['Skyberry', 'SKYBERRY'], near):
+            self.fixture.labels = labels
+            self.assertEqual(await self.read(), 'Which session should I read?')
+            self.assertEqual(await self.say(ask('unknown', 'Check it.')), 'Which session should get it?')
+            self.assertIsNone(self.call.draft.target)
+        self.assertFalse(self.fixture.sent)
+
     async def test_recipients(self):
         for to, session in [('infrastructure', 1), ('the infra one', 1), ('Billing', 2), ('teller agent', 4),
                             ('session three', 3), ('garden docs', 5)]:
