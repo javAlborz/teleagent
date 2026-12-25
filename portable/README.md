@@ -383,6 +383,9 @@ With `natural`, address an agent the way you would a colleague.
 | “What did it answer?” or “did it reply?” | Reads the latest message, or says there is no new one yet. |
 | “Read the rest” or “read the full reply” | Continues a long reply, or reads all of it. |
 | “Tell me when session two answers” | Reads its new messages as they arrive. |
+| “List sessions” or “find desk C” | Reads every session by name, or finds one as you say it. |
+| “List my groups” | Reads the confirmed groups and says which sessions have none. |
+| “Is that all?” or “which of those are Claude?” | Answers from the list it just looked up. |
 | “Goodbye” | Ends the call. Other sounds do not. |
 
 After sending, the phone checks that session every three seconds until the
@@ -392,6 +395,11 @@ several messages before it is done, so a new message is not proof that the
 work is complete. The check reads the session's history and uses no model.
 Long replies start with about sixty words. Links and code blocks are named,
 not spelled out. The full reply includes the code.
+
+A question about a list is the only answer the model gives in its own words.
+It gets the names, groups and window states the phone just looked up, and no
+functions. Agent replies are left out. Such an answer can never send, select
+or approve anything.
 
 Browsing, reading, settings and receipts take one pass and no confirmation.
 The controller resolves the recipient from its own numbered list. It holds
