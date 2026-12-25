@@ -2,7 +2,7 @@ import struct
 
 from inventory import check, encode
 
-ASK, ANSWER, START = 0x81, 0x82, 0x83
+ASK, ANSWER, START, NO_CREDIT = 0x81, 0x82, 0x83, 0x84
 
 
 async def frame(reader):

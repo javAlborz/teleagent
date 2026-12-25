@@ -313,6 +313,7 @@ class Call:
         self.draft = None
         self.dropped = False
         self.outcome = False
+        self.delivery = None
         self.puzzled = 0
         # What is left of the last reply that was read, and the sessions whose messages are awaited.
         self.rest = None
@@ -408,8 +409,14 @@ class Call:
     async def propose(self, to, message, previous):
         """Hold an instruction until the caller has heard it and agreed. Nothing is submitted."""
         message = plain(message.replace('\u2019', "'"))
-        if len(message) > 400:
-            return 'That is too long to read back. Please give it in shorter parts.'
+        limit = 400
+        if len(message) > limit:
+            words = len(message.split())
+            capacity = limit * words // len(message)
+            # If even one average word won't fit, estimate with five letters and a space.
+            estimate = several(capacity, 'word') + ' of that length' if capacity else f'{limit // 6} typical words'
+            return (f"Nothing was sent. Your instruction was too long at about {several(words, 'word')}. "
+                    f"The limit is {limit} characters, about {estimate}.")
         rows = await self.lookup()
         check(self.live())
         slot, reply = None, None
@@ -733,6 +740,7 @@ class Call:
                 if not self.ledger.claim(self.thread, request, agreement.sent if agreement else 0):
                     return 'Duplicate or locked. No new instruction submitted.'
                 claimed = True
+                self.delivery = 'outcome_unknown'
             elif action == 'read':
                 request['index'] = (2 if arg == 'previous' else 1) if natural else arg
             try:
@@ -741,15 +749,22 @@ class Call:
                 state = reply['state']
                 if action == 'send':
                     self.ledger.finish(request['operation'], state)
+                    self.delivery = state
                     if state == 'outcome_unknown':
                         return UNCERTAIN
                 elif action == 'read':
-                    if natural and state == 'unavailable':
-                        return f"I see no recent message from {row['label']}. It may still be working."
+                    if state == 'unavailable':
+                        # The host says the same for an empty history and a session that did not respond.
+                        if not natural:
+                            return 'Selection or reply unavailable.'
+                        return (f"I see no recent message from {row['label']}. It may still be working, "
+                                'or it is not answering. Try again in two minutes.')
                     check(state == 'reply')
                 else:
                     check(state == 'selected')
             except Exception:
+                if action == 'read':
+                    return f"{row['label']} is not answering right now. Try again in two minutes."
                 if natural and action != 'send':
                     return f"I could not reach {row['label']}."
                 return UNCERTAIN if action == 'send' else 'Selection or reply unavailable.'
