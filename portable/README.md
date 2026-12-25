@@ -392,7 +392,7 @@ Leave the setting unset or empty to keep the usual behavior.
 
 | Say | What happens |
 |---|---|
-| “Could you ask session three why the tests are failing?” | “To session 3, billing-api: Why are the tests failing? Shall I send it?” |
+| “Could you ask session three why the tests are failing?” | “To session 3, billing-api: Why are the tests failing? Shall I send it? Yes or no?” |
 | “Yes”, “yep, send it” or “go ahead” | Sends that draft once. |
 | “No, session four” | Keeps the message and reads the new recipient. |
 | “Yes, but don't push” or “also update the docs” | Changes the message and reads it again. |
@@ -401,10 +401,13 @@ Leave the setting unset or empty to keep the usual behavior.
 | “What did garden say?” or “select garden” | Reads or selects the session with that name. |
 | “What did it answer?” or “did it reply?” | Reads the latest message, or says there is no new one yet. |
 | “Read the rest” or “read the full reply” | Continues a long reply, or reads all of it. |
+| “Read my part” or “what was the part about the costs?” | Reads the last message from there on. “My part” is what the agent asks of you. |
+| “Would you do my part?” or “do what it suggested” | Prepares that as an instruction. The agent knows what it wrote. |
+| “Send it a message” | Asks “What should I tell it?” and takes your next sentence as the message. |
 | “Tell me when session two answers” | Reads its new messages as they arrive. |
 | “How is everything going?” or “how is infra going?” | Says who needs you and who has finished, with one sentence from each, then who is working or quiet. |
 | “List sessions” or “find desk C” | Reads every session by name, or finds one as you say it. |
-| “List my groups” | Reads the confirmed groups and says which sessions have none. |
+| “List my groups” | Reads the groups and says which sessions have none. |
 | “Is that all?” or “which of those are Claude?” | Answers from the list it just looked up. |
 | “Goodbye” | Ends the call. Other sounds do not. |
 
@@ -419,9 +422,13 @@ not spelled out. The full reply includes the code.
 A question about no session in particular, such as “what do you need from me?”
 when nothing is selected, gets the same overview.
 
-The overview matches a tmux window to a session by its name, only to describe
-it. Sending never relies on that. Sessions it can see but not reach are named
-at the end.
+The overview and the group list match a tmux window to a session by its name,
+only to describe it. Sending never relies on that. The overview names sessions
+it can see but not reach at the end.
+
+After sending, the phone also looks at that session's window. If it stops at a
+question on its own screen, the phone says so once. Claude Code can hold a
+message from another session there, see `crossSessionInbound` in its settings.
 
 If the host cannot take an instruction, for example under heavy load, the
 phone says that nothing was sent and offers the same instruction again. It

@@ -7,11 +7,12 @@ import re
 import secrets
 import sqlite3
 import time
+from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
-from dialogue import HELP, REASONS, added, agreed, decode, leaving, needs_quote, redirected
+from dialogue import HELP, REASONS, added, agreed, decode, leaving, needs_quote, redirected, tokens
 from behavior import Preferences, Profile, change
 from inventory import check, encode
 from owner import plain
@@ -25,6 +26,13 @@ REFUSED = 'Nothing was sent. The session could not take it right now.'
 def receipt(state):
     return {'accepted': 'Accepted by the agent. Completion unknown.',
             'submitted_unconfirmed': 'Submitted. Acceptance and completion unconfirmed.'}.get(state, UNCERTAIN)
+
+
+def status(state):
+    """The same for the natural phone, in plain words."""
+    return {'accepted': 'The session has it. I cannot tell whether it is done.',
+            'submitted_unconfirmed': 'It was sent. That session does not confirm, so ask for its reply.'
+            }.get(state, UNCERTAIN)
 
 
 def number(token):
@@ -62,7 +70,7 @@ class Draft(NamedTuple):
         if self.refused:
             note = (REFUSED + ' ', ' now')
         return (f'{note[0]}{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
-                f'Shall I send it{again[1]}{note[1]}?')
+                f'Shall I send it{again[1]}{note[1]}? Yes or no?')
 
 
 def flat(text):
@@ -80,10 +88,18 @@ def listed(names):
 
 
 def ungrouped(rows):
-    """Say which sessions the group list leaves out. Codex does not prove its window."""
-    kinds = [row['provider'].capitalize() for row in rows if row and not row['groups']]
-    return ' '.join(f"{several(kinds.count(k), k + ' session')} {'has' if kinds.count(k) == 1 else 'have'} "
-                    'no confirmed group.' for k in sorted(set(kinds)))
+    """Say which sessions the group list leaves out."""
+    names = [row['label'] for row in rows if row and not row['groups']]
+    return f"I see no group for {listed(names) if len(names) < 5 else several(len(names), 'session')}." if names else ''
+
+
+def pairs(windows, rows):
+    """Map a session to the one window that shares its name. Only for telling, never for sending."""
+    def name(row):
+        return row['label'].casefold()
+    shown, known = Counter(map(name, windows)), Counter(name(r) for r in rows if r)
+    single = {name(w): w for w in windows if shown[name(w)] == 1}
+    return {r['target']: single[name(r)] for r in rows if r and known[name(r)] == 1 and name(r) in single}
 
 
 def named(name, rows):
@@ -153,6 +169,41 @@ def brief(text, words=60):
         return ' '.join(parts[:words]), ' '.join(parts[words:])
     rest = ' '.join(units[taken:])
     return (text, '') if len(rest.split()) < 15 else (' '.join(units[:taken]), rest)
+
+
+FILLER = set('the a an of on in to about part section bit piece point where it its that which says said say what was is '
+             'are and for with do does did have has had need needs should must supposed want wants from'.split())
+CALLER = dict.fromkeys(('i', 'im', 'ive', 'me', 'my', 'mine', 'your'), 'you')
+
+
+def section(text, part):
+    """Return a reply from the part the caller asked for, or None. "My part" is what it asks of "you"."""
+    def terms(line):
+        return {CALLER.get(word, word) for word in tokens(line)}
+
+    def title(line):
+        return len(line.split()) <= 8 and bool(re.match(r'\s*(?:#|\*\*)|.*:[*\s]*$', line))
+
+    def leads(line):
+        return any(like(w, t) for w in wanted for t in tokens(line)[:1])
+
+    def like(a, b):
+        return a == b or min(len(a), len(b)) > 3 and (a.startswith(b) or b.startswith(a))
+    wanted, lines = terms(part) - FILLER, text.rstrip().splitlines()
+    if not wanted or not lines:
+        return None
+    score = [(sum(any(like(w, t) for t in terms(line)) for w in wanted), title(line), leads(line)) for line in lines]
+    best = max((n, n > 0 and heading, first) for n, heading, first in score)
+    if wanted == {'you'} and not best[1]:
+        # No heading for it. An agent says what it needs near the end, so take that whole paragraph.
+        start = max((i for i, (n, *_) in enumerate(score) if n), default=len(lines) - 1)
+        while start and lines[start - 1].strip():
+            start -= 1
+    elif 2 * best[0] < len(wanted) or not best[0]:
+        return None
+    else:
+        start = score.index(best)
+    return '\n'.join(lines[start:])
 
 
 def headline(text, words=20):
@@ -341,6 +392,8 @@ class Call:
         self.outcome = False
         self.delivery = None
         self.puzzled = 0
+        # The caller's words that were answered with "What should I tell it?", and whom they named.
+        self.asked = None
         # What is left of the last reply that was read, and the sessions whose messages are awaited.
         self.rest = None
         self.watches = {}
@@ -390,10 +443,10 @@ class Call:
             more = ' The end is missing. It is too long for the phone.'
         return f"{row['label']} {'said before that' if which == 'previous' else 'says'}: {text}{more}"
 
-    def follow(self, slot, row):
+    def follow(self, slot, row, sent=False):
         # Keep what was seen. The answer to an earlier instruction may still be unread.
         seen = self.watches.get(row['target'], {}).get('seen')
-        self.watches[row['target']] = dict(row, slot=slot, seen=seen, new=False, last=None, due=0)
+        self.watches[row['target']] = dict(row, slot=slot, seen=seen, new=False, last=None, due=0, sent=sent, stuck=0)
 
     async def poll(self, watch):
         """Return a followed session's next message once it stops changing, else None.
@@ -413,9 +466,30 @@ class Call:
         if watch['seen'] is None:
             watch['seen'] = text
         if not text or text == watch['seen'] or not settled:
-            return None
-        watch.update(seen=text, new=True)
+            return await self.stuck(watch)
+        watch.update(seen=text, new=True, sent=False)
         return f"New message from session {watch['slot']}. " + self.tell(watch, reply, 'last')
+
+    async def stuck(self, watch):
+        """Say once when a session that was just told something waits for an answer on its own screen."""
+        if not watch['sent']:
+            return None
+        windows = (await self.channel.request(
+            self.request('windows', f'watch{self.polls}'), self.ledger.unlocked))['windows']
+        window = pairs(windows, [watch]).get(watch['target'])
+        # Twice in a row. The first look can still show a question from before the instruction.
+        watch['stuck'] = watch['stuck'] + 1 if window and 'waiting' in window['states'] else 0
+        if watch['stuck'] < 2:
+            return None
+        watch['sent'] = False
+        return f"{watch['label']} is waiting for an answer on its screen. I cannot give that by phone."
+
+    async def placed(self, rows, item):
+        """Add the group of its window where a session has none of its own."""
+        windows = (await self.channel.request(self.request('windows', item), self.live))['windows']
+        found = pairs(windows, rows)
+        return [row and dict(row, groups=row['groups'] or found.get(row['target'], {}).get('groups', []))
+                for row in rows]
 
     def present(self, lines, offset=0, size=None):
         size = size or self.preferences.current.page
@@ -432,10 +506,10 @@ class Call:
         for i, row in enumerate(rows, 1):
             if row:
                 lines.append(f"{i}, {row['label']}, {row['provider']}, "
-                             + (', '.join(row['groups']) or 'group not confirmed')
+                             + (', '.join(row['groups']) or 'no group')
                              + (', selected' if row['target'] == self.target else ''))
         if self.windows is not None:
-            lines.append(f"All {several(len(self.windows), 'window')}. A window is not matched to a session:")
+            lines.append(f"All {several(len(self.windows), 'window')}:")
             lines += [f"{w['label']}, {w['agent']}, {', '.join(w['states'])}" for w in self.windows]
         return '\n'.join(lines)[:4000]
 
@@ -443,12 +517,8 @@ class Call:
         """Every session by urgency, with one sentence from those that have news. None for an unknown group."""
         self.windows = (await self.channel.request(self.request('windows', item), self.live))['windows']
         rows, _ = await self.lookup()
-        # A window and a session that share one name belong together here. Sending never relies on it.
-        labels = [w['label'].casefold() for w in self.windows]
-        found = []
-        for w in self.windows:
-            same = [r for r in rows if r and r['label'].casefold() == w['label'].casefold()]
-            found.append(dict(w, row=same[0] if len(same) == 1 and labels.count(w['label'].casefold()) == 1 else None))
+        mates = pairs(self.windows, rows)
+        found = [dict(w, row=next((r for r in rows if r and mates.get(r['target']) is w), None)) for w in self.windows]
         shown = [f['row']['target'] for f in found if f['row']]
         found += [dict(label=r['label'], groups=r['groups'], states=['unknown'], row=r)
                   for r in rows if r and r['target'] not in shown]
@@ -519,11 +589,12 @@ class Call:
                            message, len(earlier), time.monotonic() + 90)
         return reply or self.draft.aloud()
 
-    async def natural(self, action, slot, arg, read, words):
+    async def natural(self, action, slot, arg, read, words, fields=None):
         """Answer with (reply, None) or hand one agreed draft to the ordinary dispatch path."""
         draft, self.draft = self.draft, None
         self.dropped = False
         puzzled, self.puzzled = self.puzzled, 0
+        asked, self.asked = self.asked, None
         if draft and time.monotonic() > draft.expires:
             draft = None
             if action in ('confirm', 'repeat', 'cancel'):
@@ -558,6 +629,9 @@ class Call:
             action, arg = 'confirm', arg['heard']
         if action == 'instruct':
             to, message = arg['to'], arg['message']
+            if asked and asked['to'].casefold().strip() != 'unknown' and to.casefold().strip() in ('selected', 'unknown'):
+                # "Tell garden." "What should I tell it?" "Run the tests."
+                to = asked['to']
             if draft and draft.session and to.casefold().strip() == 'unknown':
                 # Nobody else was named, so it belongs to the waiting draft.
                 to = 'selected'
@@ -594,7 +668,14 @@ class Call:
             return 'Nothing is waiting to be sent.', None
         if action == 'clarify':
             self.puzzled = puzzled + 1 if arg == 'unclear' else 0
-            return HELP if self.puzzled > 1 else REASONS[arg], None
+            if self.puzzled > 1:
+                return HELP, None
+            if arg == 'unclear' and asked:
+                # The question is still open.
+                self.asked = asked
+                return 'Sorry, I did not catch that. ' + REASONS['content'], None
+            self.asked = fields if arg == 'content' else None
+            return REASONS[arg], None
         if draft and action in ('list', 'groups', 'group', 'search', 'page', 'current', 'explain'):
             # Looking up a recipient keeps the wording. A new key makes a later yes read it again.
             self.draft = draft._replace(key=secrets.token_hex(8))
@@ -629,15 +710,17 @@ class Call:
                 action, slot, arg = command(text)
             else:
                 check(type(tool) is dict and set(tool) == {'name', 'arguments'})
+                fields = None
                 try:
                     action, slot, arg = decode(tool['name'], tool['arguments'], natural)
+                    fields = json.loads(tool['arguments'])
                 except (ValueError, KeyError, TypeError):
                     if not natural:
                         raise
                     # The model broke its own format. Nothing was understood.
                     action, slot, arg = 'clarify', None, 'unclear'
                 if natural:
-                    reply, agreement = await self.natural(action, slot, arg, read, words)
+                    reply, agreement = await self.natural(action, slot, arg, read, words, fields)
                     if reply is not None:
                         return reply
                     if agreement:
@@ -672,7 +755,7 @@ class Call:
                     (self.thread,)).fetchone()
                 if not row:
                     return 'No instruction recorded in this thread.'
-                return receipt(row[0])
+                return status(row[0]) if natural else receipt(row[0])
             if action == 'settings':
                 before = self.preferences.current
                 result = self.preferences.respond(arg)
@@ -692,7 +775,7 @@ class Call:
                     return 'No more pages in that direction.'
                 return self.present(lines, offset + shift, size)
             # A list is read in one go unless the caller chose other settings.
-            whole = 12 if natural and self.preferences.current == Profile() else None
+            whole = 16 if natural and self.preferences.current == Profile() else None
             if action == 'help':
                 return ('Say list groups, sessions in a group, next page, waiting windows, select session two, '
                         'read session two, or tell session two followed by a message. '
@@ -710,9 +793,12 @@ class Call:
                     return (f"No window is {' or '.join(sorted(filters))}. "
                             f"I can see {several(len(self.windows), 'window')}.")
                 return self.present(names or ['No matching windows.'], size=whole)
+            part = None
+            if action == 'part':
+                action, part, arg = 'read', arg, 'last'
             if natural and slot is None and self.target is None and not os.getenv('PHONE_DEFAULT_SESSION'):
                 # "What do you need from me" at the start of a call, or "what is the result" about no session.
-                if action == 'read' and arg == 'last' or action == 'explain' and not self.answered:
+                if action == 'read' and arg == 'last' and not part or action == 'explain' and not self.answered:
                     action, arg = 'overview', 'all'
                 elif action == 'read' and arg != 'rest':
                     return 'Which session should I read?'
@@ -737,6 +823,9 @@ class Call:
                 if slot is None:
                     return question.replace('Which number should get it?', 'Say list sessions to hear the names.').replace(
                         'Which number?', 'Ask again with the number.')
+            if natural and action in ('groups', 'group', 'search', 'explain'):
+                rows = await self.placed(rows, item)
+                check(self.live())
             if action == 'explain':
                 self.facts = self.explain(rows)
                 return self.facts
@@ -764,7 +853,7 @@ class Call:
                             counts[group] = counts.get(group, 0) + 1
                 order = sorted(counts, key=str.casefold)
                 if natural:
-                    lines = [several(len(order), 'confirmed group') + '.'] if order else []
+                    lines = [several(len(order), 'group') + '.'] if order else []
                     lines += [f"{g}, {several(counts[g], 'session')}." for g in order]
                     lines += [text for text in [ungrouped(rows)] if text]
                 else:
@@ -799,7 +888,7 @@ class Call:
                 if natural and not lines and action == 'search':
                     return f'I found no session called {arg}. Say list sessions to hear the names.'
                 if natural and not lines and action == 'group':
-                    return f'No session is confirmed in {arg}. {ungrouped(rows)}'.strip()
+                    return f'I see no session in {arg}. {ungrouped(rows)}'.strip()
                 if whole and action == 'list' and lines:
                     lines.insert(0, several(len(lines), 'session') + '.')
                 return self.present(lines or ['No matching sessions.' if action != 'list'
@@ -885,24 +974,27 @@ class Call:
             if action == 'select':
                 self.focus = self.target
             if natural and action == 'read':
+                found = section(reply['text'], part) if part else reply['text']
                 if watched and arg != 'previous':
                     if watched['seen'] not in (None, reply['text']):
                         watched['new'] = True
                     watched['seen'] = reply['text']
-                    if arg == 'last' and not watched['new']:
+                    if arg == 'last' and not part and not watched['new']:
                         if len(reply['text'].split()) <= 15:
                             # It may have answered with the same words again.
                             self.quoting = True
                             return f"{row['label']} still says: {spoken(reply['text'])}"
                         return f"No new message from {row['label']} yet. I will read it when it arrives."
-                return self.tell(row, reply, arg)
+                if found is None:
+                    return f"I found nothing about {part} in the last message from {row['label']}. Say read the full reply."
+                return self.tell(row, dict(reply, text=found), arg)
             if action == 'read':
                 self.quoting = True
                 return ('Clipped reply. ' if reply['clipped'] else 'Reply. ') + reply['text']
             if action == 'send' and natural:
-                self.follow(slot, row)
-                sure = '' if state == 'accepted' else receipt(state) + ' '
-                return f'Sent to session {slot}. {sure}I will read its messages as they arrive.'
+                self.follow(slot, row, sent=True)
+                sure = '' if state == 'accepted' else 'It does not confirm, but '
+                return f"Sent to {row['label']}. {sure}I will read its messages as they arrive."
             if action == 'send':
                 return receipt(state)
             return 'Selected ' + row['label']
