@@ -342,6 +342,9 @@ UNNAMED = [ask(say, '(unknown|selected)', *keep, selected=False) for say, *keep 
 UNNAMED += [dict(other(say, 'read_reply', session='selected'), selected=False) for say in (
     'What did you find out?', 'Are you done yet?', 'What happened with the tests?', 'What do you need from me?',
     'Did it work?', 'What is the result?')]
+for _case in UNNAMED[-6:]:
+    # With nothing selected the phone answers all three with the overview.
+    _case['want'] += ['follow_up', 'overview']
 # One answer about every session, and its neighbours.
 STATUS = [other(say, 'overview', group='all') for say in (
     'How is everything going?', 'Any news?', 'What are my agents doing?', 'Give me an update.', "What's the status?",
@@ -351,7 +354,10 @@ STATUS += [other('How is infra going?', 'overview', group='infra'), other('What 
            other('How is it going?', 'read_reply', 'overview'), other('What is desk three working on?', 'read_reply', session='desk ?(3|three)'),
            other('Which windows are waiting?', 'list_windows'), other('List my sessions.', 'list_sessions'),
            ask('Ask desk three how it is going.', 'desk ?(3|three)', r'going'),
-           ask('Tell infra to give me an update on the backup.', 'infra', r'update', r'backup')]
+           ask('Tell infra to give me an update on the backup.', 'infra', r'update', r'backup'),
+           other('What does desk three need from me?', 'read_reply', session='desk ?(3|three)'),
+           other('Who needs me?', 'overview', 'list_windows'),
+           ask('Tell it to go ahead and merge.', 'selected', r'go ahead and merge')]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
                                                                 ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED), ('b', ABOUT),
                                                                 ('u', UNNAMED), ('s', STATUS))
