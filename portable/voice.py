@@ -317,8 +317,9 @@ class Output:
             # For the local call log. How the line behaved since the last request.
             self.parts['line'] = dict(cuts=self.cuts, missed=self.missed, echo=round(self.echo.leak(), 3))
             self.cuts = self.missed = 0
-            if self.own:
-                self.parts['own'], self.own = ' '.join(self.own)[:4000], []
+            own, self.own = ' '.join(self.own)[:4000], []
+            # The log must never cost the caller a request.
+            self.parts['own'] = own if len(json.dumps([self.parts, own])) < 24000 else ''
         await send(self.gate, ASK, {'item': item, **self.parts})
 
     async def events(self, ws):

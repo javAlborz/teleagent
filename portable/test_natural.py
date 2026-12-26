@@ -1107,7 +1107,7 @@ class Speech(unittest.IsolatedAsyncioTestCase):
                 continue
             asked = gate.await_args.args[2]
             self.assertEqual((asked['quote'], asked['read']), (quote, 'k'))
-            self.assertEqual(set(asked), {'item', 'tool', 'turn', 'read', 'quote', 'line'})
+            self.assertEqual(set(asked), {'item', 'tool', 'turn', 'read', 'quote', 'line', 'own'})
             self.assertEqual(set(asked['line']), {'cuts', 'missed', 'echo'})
 
     @staticmethod
@@ -1416,7 +1416,22 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         ws.__aiter__ = lambda _: stream()
         with patch.object(voice, 'send', AsyncMock()) as gate:
             await output.events(ws)
-        self.assertEqual([c.args[2].get('own') for c in gate.await_args_list], ['Only two.', None])
+        self.assertEqual([c.args[2]['own'] for c in gate.await_args_list], ['Only two.', ''])
+
+    async def test_a_long_log_entry_never_costs_a_request(self):
+        for said, size, kept in (('\u2019' * 4000, 1, ''), ('\u2019' * 1000, 4000, '\u2019' * 1000), ('a' * 9000, 4000, 'a' * 4000)):
+            output = voice.Output(None, dict(paired=True, mode='natural'))
+            output.committed, output.own, sent = 'a' * 128, [said], []
+
+            class Pipe:
+                write = staticmethod(sent.append)
+                drain = AsyncMock()
+            output.gate = Pipe
+            tool = dict(name='instruct', arguments=json.dumps(dict(heard='Tell it.', to='2', message='x' * size)))
+            await output.collect(AsyncMock(), output.committed, 'tool', tool)
+            asked, = [json.loads(data[3:]) for data in sent]
+            self.assertEqual(asked['tool'], tool)
+            self.assertEqual(asked['own'], kept)
 
     async def test_an_answer_can_carry_what_agents_wrote(self):
         class Pipe:

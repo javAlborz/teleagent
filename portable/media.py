@@ -178,7 +178,7 @@ class Gate:
                     sent = 'unknown' if delivery == 'outcome_unknown' else delivery is not None
                     self.journal.write(call, event='request', heard=query.get('tool') or query.get('text'),
                                        second=query.get('quote'), read=query.get('read') is not None,
-                                       line=query.get('line'), before=query.get('own'), answered=said, sent=sent,
+                                       line=query.get('line'), before=query.get('own') or None, answered=said, sent=sent,
                                        waiting=call.draft is not None, ms=int(1000 * (time.monotonic() - began)))
                     if call.closed:
                         voice.close()
@@ -256,7 +256,7 @@ class Gate:
                         if mode == 'direct':
                             fields.update(('quote', 'turn'))
                         if mode == 'natural':
-                            fields.update(('quote', 'read', 'turn', 'line'))
+                            fields.update(('quote', 'read', 'turn', 'line', 'own'))
                         if mode in ('commands', 'hybrid'):
                             fields.add('text')
                         if mode != 'commands':

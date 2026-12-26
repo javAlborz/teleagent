@@ -499,6 +499,19 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gate.ledger.unlocked())
         self.assertTrue(self.fixture.revoked)
 
+    async def test_a_call_goes_on_after_an_own_answer(self):
+        def answer(session):
+            return 'answer', {'heard': 'What does it want?', 'session': session}
+        yes = ('reply_to_draft', {'heard': 'Affirmative.', 'answer': 'affirmative'})
+        prompts, _ = await self.conversations([
+            answer('2'), answer('2'), ('instruct', {'heard': 'Tell it.', 'to': 'selected', 'message': 'Run the tests.'}), yes,
+        ], [answer('2'), ('list_sessions', {'heard': 'List.'})], 'natural')
+        self.assertIn('To session 2, Test two: Run the tests. Shall I send it?', prompts[3])
+        self.assertEqual(self.fixture.sent, ['Run the tests.'])
+        rows = [json.loads(l) for p in (self.root / 'calls').glob('*.jsonl') for l in p.read_text().splitlines()]
+        self.assertEqual([r['before'] for r in rows if r['event'] == 'request'],
+                         [None, 'Own answer 1.', 'Own answer 2.', None, None, 'Own answer 1.'])
+
     async def test_a_condition_the_model_missed_is_not_lost(self):
         def said(heard):
             return 'reply_to_draft', {'heard': heard, 'answer': 'affirmative'}
@@ -588,7 +601,9 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                         await ws.send(json.dumps(dict(type='response.done', response=dict(
                             metadata=response['metadata'], output=[call], status='completed'))))
                         continue
-                    check(response['input'] == [] and response['tool_choice'] == 'none')
+                    # Only an answer in the phone's own words sees the call.
+                    own = mode == 'natural' and requests[turn - 1:turn] and requests[turn - 1][0] == 'answer'
+                    check(bool(response['input']) == bool(own) and response['tool_choice'] == 'none')
                     await ws.send(json.dumps(dict(type='response.created', response=dict(
                         id=str(turn), metadata=response['metadata']))))
                     prompts.append(message['response']['instructions'])
@@ -596,7 +611,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                         response_id=str(turn),
                         item_id='answer', delta=base64.b64encode(b'\x90' * 160).decode())))
                     if mode == 'natural':
-                        spoken = json.loads(response['instructions'].rsplit('\n', 1)[1])
+                        spoken = f'Own answer {turn}.' if own else json.loads(response['instructions'].rsplit('\n', 1)[1])
                         await ws.send(json.dumps(dict(type='response.output_audio_transcript.done',
                                                       response_id=str(turn), transcript=spoken)))
                         await ws.send(json.dumps(dict(type='response.done', response=dict(
