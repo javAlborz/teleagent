@@ -510,8 +510,9 @@ agreement counts only when all of these hold.
   from there and then asks. If the message itself contains that word, all of it
   must be played, so that its echo cannot send it.
 - The caller said “affirmative”, and every other word is an agreement too.
-  After “yes” alone the phone asks for “affirmative”. The readback itself never
-  says that word, so its echo cannot send anything.
+  After “yes” alone the phone asks for “affirmative”. The phone's own part of a
+  readback never says that word, so its echo cannot send anything. The word
+  alone is never a message, so saying it once more after sending does nothing.
 - Nothing else was said with it. Words after “affirmative, but” are added to
   the message and read back. For anything else the phone says “I have not
   changed it” and reads the whole draft again.

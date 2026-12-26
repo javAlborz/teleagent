@@ -68,6 +68,25 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.')))
         self.assertEqual(len(self.fixture.sent), 1)
 
+    async def test_the_word_alone_is_never_a_message(self):
+        twice = ask('selected', 'Affirmative.', 'Affirmative.')
+        self.assertEqual(await self.say(twice), 'Nothing is waiting to be sent.')
+        await self.say(ask('2', 'Run the tests.'))
+        self.assertIn('Sent to billing-api', await self.say(answer('Affirmative.')))
+        for message in ('Affirmative.', 'Yes, affirmative.', 'Yes.'):
+            self.assertEqual(await self.say(ask('selected', message, 'Affirmative.')), 'Nothing is waiting to be sent.')
+            self.assertIsNone(self.call.draft)
+        # While a message waits it is the agreement, with all its checks, and no addition to the message.
+        await self.say(ask('2', 'Run them again.'))
+        for to in ('unknown', 'selected', '3'):
+            self.assertIn('To session 2, billing-api: Run them again. Shall', await self.say(ask(to, 'Affirmative.', 'Affirmative.'), read=None))
+        self.assertIn('did not clearly hear', await self.say(twice, words='A firm tip.'))
+        self.assertIn('Sent to billing-api', await self.say(twice))
+        self.assertEqual(self.fixture.sent, ['Run the tests.', 'Run them again.'])
+        # Written out, or said as part of something, it is a message like any other. So is a plain yes.
+        for message, heard in (('Merge it.', 'Affirmative.'), ('Yes.', 'Yes.'), ('Affirmative.', 'Tell it affirmative.')):
+            self.assertIn(f'To session 2, billing-api: {message} Shall I send it?', await self.say(ask('2', message, heard)))
+
     async def test_previously_unsafe_proposals(self):
         # The abandoned single-pass profile delivered all three of these.
         await self.say(('select_session', {'session': '2'}))

@@ -656,6 +656,9 @@ class Call:
         if action == 'instruct' and dropping(arg['heard']):
             # Said before the readback began, it can look like the next message.
             action, slot, arg = 'cancel', None, arg['heard']
+        if action == 'instruct' and agreed(arg['heard'])[0] and assent(arg['message']):
+            # Said once more after it was sent, the word must not become a message. An agent could take it for a yes.
+            action, slot, arg = 'confirm', None, arg['heard']
         if draft and time.monotonic() > draft.expires:
             draft = None
             if action in ('confirm', 'repeat', 'cancel'):
