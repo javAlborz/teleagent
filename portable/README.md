@@ -140,7 +140,8 @@ agent host needs outbound TCP 9445. Revoke the binding at the server with
 | Hang up and dial 77 | Resume the selected target, frozen numbering and duplicate protection |
 | Dial 9 | Latch the controller lock and attempt to lock broker delivery |
 
-Dial 7 again to refresh the numbering. A departed target stays unavailable.
+A session keeps its number during the call and after 77. New ones get the next
+numbers. Dial 7 again to number them afresh. A departed target stays unavailable.
 Resume preserves selection, not raw conversation audio. A remote session
 retains its native permissions, including any previously authorized
 unrestricted mode. Dispatch requires a committed turn and an explicit
@@ -155,6 +156,38 @@ The broker rechecks the enrolled endpoint, fingerprint, turn, resource
 admission and lock. Session names, group names and the explicitly requested
 reply cross the private link and go to the voice provider. The status-only
 privacy boundary does not extend to an enabled session relay.
+
+#### Session starter
+
+The relay cannot start anything itself. `starter.py` does that for one request
+at a time, as the owner of the sessions. Without it the phone says that it
+cannot start sessions. To set it up on a Linux host with systemd and tmux:
+
+1. Copy starter.py to /opt/teleagent-session-relay, beside the relay.
+2. Install `teleagent-session-starter.socket`, and `teleagent-session-starter.service` under the name
+   `teleagent-session-starter@.service`.
+3. Add a drop-in for the service with `User=` and the owner of the sessions.
+4. Write /etc/teleagent-session-starter.json, owned by root:
+
+   ```json
+   {"exclude": [],
+    "codex": {"folder": "/home/me/work", "worker": "/run/user/1000/codex/app-server-control.sock",
+              "window": ["codex", "--remote", "unix:///run/user/1000/codex/app-server-control.sock", "resume"]},
+    "claude": {"folder": "/home/me/work", "window": ["claude", "--session-id"]}}
+   ```
+
+5. Enable and start the socket.
+
+`worker` is the socket of a running `codex app-server`. The id of the new
+session is added to the end of `window`. Both agents must already trust their
+folder. If one shows a question instead of starting, the window is closed and
+nothing was started. `exclude` names tmux groups that never get a session.
+The sessions still have to be enrolled in the catalog of the owner broker.
+
+The first task goes to the agent over its private socket, never on a command
+line. The operation is recorded before anything is opened, without the task,
+so a lost answer cannot start a second session. The agent runs with whatever
+permissions the configured command gives it.
 
 The emergency lock persists in the controller database. If the relay is
 disconnected or busy, remote lock status may be unknown. No phone command
@@ -408,6 +441,7 @@ Leave the setting unset or empty to keep the usual behavior.
 | “Read my part”, “what was the last sentence?” or “what does it mean by that?” | Answers from what the agent wrote. “My part” is what the agent asks of you. |
 | “Would you do my part?” or “do what it suggested” | Writes that out as an instruction. |
 | “Send it a message” | Asks “What should I tell it?” and takes your next sentence as the message. |
+| “Start a new Codex session in garden, call it harvest, and let it fix the login page” | “New codex session in garden, called harvest. Its first task: Fix the login page. Shall I start it?” |
 | “Tell me when session two answers” | Reads its new messages as they arrive. |
 | “How is everything going?” or “how is infra going?” | Says who needs you and who has finished, with one sentence from each, then who is working or quiet. |
 | “List sessions” or “find desk C” | Reads every session by name, or finds one as you say it. |
@@ -438,6 +472,20 @@ If the host cannot take an instruction, for example under heavy load, the
 phone says that nothing was sent and offers the same instruction again. It
 calls a delivery uncertain only when the instruction may have left.
 
+#### Starting a session
+
+This needs the [starter](#session-starter) on the computer with the agents.
+Say which agent, in which tmux group and what it should do first. Without an
+agent it is Codex. Without a group it goes beside the session the call is
+about, or the phone asks. Without a name it gets one or two words from the
+task. The plan is read back and changes like a message does, for example with
+“make that Claude” or “put it in studio”. It starts after “affirmative”.
+
+The new session gets the next number. It can be reached once the host has
+found it, usually within a minute or two. Its messages are then read out as
+they arrive. If the phone does not know whether it started, it says so and
+does not try again.
+
 #### What the model sees
 
 Each request to the model contains your new words as audio and, as data, the
@@ -454,14 +502,18 @@ Questions are answered in the model's own words in a request without functions.
 
 Browsing, reading, settings and receipts take one pass and no confirmation.
 The controller resolves the recipient from its own numbered list. It holds
-one draft for the current call. An agreement counts only when all of these hold.
+one draft for the current call, either a message or a session to start. An
+agreement counts only when all of these hold.
 
-- The provider's transcript of the readback matches the draft, and all of the
-  message was played. Only the closing question may be cut. After an early
-  “affirmative” the phone goes on from there and then asks.
+- The provider's transcript of the readback matches the draft, and you have
+  heard who gets the message, or the whole plan up to the first task. You need
+  not wait for the end. If you say “affirmative” before that, the phone goes on
+  from there and then asks. If the message itself contains that word, all of it
+  must be played, so that its echo cannot send it.
 - The caller said “affirmative”, and every other word is an agreement too.
-  After “yes” alone the phone asks for “affirmative”. The readback itself never
-  says that word, so its echo cannot send anything.
+  After “yes” alone the phone asks for “affirmative”. The phone's own part of a
+  readback never says that word, so its echo cannot send anything. The word
+  alone is never a message, so saying it once more after sending does nothing.
 - Nothing else was said with it. Words after “affirmative, but” are added to
   the message and read back. For anything else the phone says “I have not
   changed it” and reads the whole draft again.

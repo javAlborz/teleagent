@@ -21,6 +21,7 @@ WORDS = 'zero one two three four five six seven eight nine ten eleven twelve'.sp
 NUMBER = r'(?:[1-9][0-9]{0,2}|' + '|'.join(WORDS[1:]) + ')'
 UNCERTAIN = 'Delivery is uncertain. Check the original session. Do not retry automatically.'
 REFUSED = 'Nothing was sent. The session could not take it right now.'
+NOT_STARTED = 'Nothing was started. It did not work right now.'
 
 
 def receipt(state):
@@ -50,9 +51,9 @@ def approves(heard, session):
 
 
 class Draft(NamedTuple):
-    """One proposed instruction. It lives in this call only and never changes in place."""
+    """One proposed instruction, or one session to start with it. It lives in this call only and never changes in place."""
     key: str
-    session: int | None
+    session: int | str | None  # The number, "new" for a session to start, or nothing while that is open.
     target: str | None
     label: str | None
     message: str
@@ -61,6 +62,14 @@ class Draft(NamedTuple):
     unchanged: bool = False
     refused: bool = False
     early: bool = False
+    start: dict | None = None
+
+    def about(self):
+        """The recipient for the model that listens."""
+        return f"{self.label}, a new {self.start['agent']} session in {self.start['group']}" if self.start else self.label
+
+    def confirm(self):
+        return CONFIRM.replace('send', 'start', 1) if self.start else CONFIRM
 
     def plus(self, words):
         return self.message + ('' if self.message[-1] in '.?!' else '.') + ' ' + words
@@ -72,10 +81,13 @@ class Draft(NamedTuple):
         again = ('You already sent this. ', ' again') if self.sent else ('', '')
         note = ('I have not changed it. ', ' as it is') if self.unchanged else ('', '')
         if self.refused:
-            note = (REFUSED + ' ', ' now')
+            note = ((NOT_STARTED if self.start else REFUSED) + ' ', ' now')
         if self.early and not note[0]:
             note = ('First the whole message. ', '')
         # Never end with the word that sends. A loudspeaker could return it to the phone.
+        if self.start:
+            return (f"{note[0]}New {self.start['agent']} session in {self.start['group']}, called {self.label}. "
+                    f'Its first task: {self.message}{end} Shall I start it{note[1]}?')
         return (f'{note[0]}{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
                 f'Shall I send it{again[1]}{note[1]}?')
 
@@ -185,6 +197,17 @@ def headline(text, words=20):
     while units and len(parts) < 4:  # "Done." alone says too little.
         parts += units.pop(0).split()
     return ' '.join(parts) if len(parts) <= words else ' '.join(parts[:words]) + ', and so on.'
+
+
+def toolong(message, limit=400):
+    if len(message) <= limit:
+        return None
+    words = len(message.split())
+    capacity = limit * words // len(message)
+    # If even one average word won't fit, estimate with five letters and a space.
+    estimate = several(capacity, 'word') + ' of that length' if capacity else f'{limit // 6} typical words'
+    return (f"Nothing was sent. Your instruction was too long at about {several(words, 'word')}. "
+            f"The limit is {limit} characters, about {estimate}.")
 
 
 def digest(value):
@@ -299,14 +322,16 @@ class Ledger:
         return thread, target
 
     def slots(self, thread, rows):
+        """The numbers of this thread. A number never changes its session. New sessions get the next ones."""
         with self.db:
-            order = json.dumps([r['target'] for r in rows])
-            self.db.execute('UPDATE phone SET slots=? WHERE slots IS NULL AND thread=? AND locked=0',
-                            (order, thread))
             stored = self.db.execute('SELECT slots FROM phone WHERE thread=? AND locked=0',
                                      (thread,)).fetchone()
             check(stored is not None)
-            return json.loads(stored[0])
+            known = json.loads(stored[0] or '[]')
+            order = list(dict.fromkeys(known + [r['target'] for r in rows]))
+            if order != known:
+                self.db.execute('UPDATE phone SET slots=? WHERE thread=? AND locked=0', (json.dumps(order), thread))
+            return order
 
     def select(self, thread, target):
         with self.db:
@@ -368,6 +393,8 @@ class Call:
         self.polls = 0
         # What the model may know: the sessions, their groups, what agents wrote and what was sent.
         self.rows, self.places, self.notes, self.review = [], {}, [], None
+        # Sessions started in this call that the host has not listed yet.
+        self.started = {}
         last = ledger.db.execute('SELECT state FROM delivery WHERE thread=? ORDER BY rowid DESC LIMIT 1', (self.thread,)).fetchone()
         self.sent = [dict(message='(the last one before this call was reconnected)', status=status(last[0]))] if last else []
         # Set when a reply contains an agent's words: how the talk refers to them. Also whether the voice answers itself.
@@ -388,13 +415,14 @@ class Call:
 
     async def lookup(self, default=None):
         rows = (await self.channel.request(self.request('list', 'catalog'), self.live))['sessions']
-        if self.catalog is None:
-            self.catalog = self.ledger.slots(self.thread, rows)
-        # Freeze ordinals for this call and mark departed targets unavailable.
+        self.catalog = self.ledger.slots(self.thread, rows)
+        # Keep ordinals for this call and mark departed targets unavailable.
         live = {r['target']: r for r in rows}
+        self.started = {ref: row for ref, row in self.started.items() if ref not in live}
+        live.update(self.started)
         slot = None
         if default:
-            # A second live session can share the name even if it joined too late for a number.
+            # A second live session can share the name.
             matches = [r['target'] for r in rows if r['label'].casefold() == default.casefold()]
             if len(matches) == 1 and matches[0] in self.catalog:
                 slot = self.catalog.index(matches[0]) + 1
@@ -420,6 +448,7 @@ class Call:
         """What the model gets to know. Names and messages are data in it, and nothing in it can send."""
         sessions = [f"{i} {row['label']}, {row['provider']}"
                     + (f", in {', '.join(groups)}" if (groups := row['groups'] or self.places.get(row['target'])) else '')
+                    + (', just started and not reachable yet' if row['target'] in self.started else '')
                     + (', the call is about this one now' if row['target'] == self.target else '')
                     for i, row in enumerate(self.rows, 1) if row]
         # An older message must not pass for the answer to what was just sent.
@@ -550,19 +579,54 @@ class Call:
         self.review = '\n'.join(lines)[:4000]
         return self.present(lines, size=12)
 
+    async def spots(self):
+        """The groups a new session can go in and the names in use. Nothing where sessions cannot be started."""
+        return await self.channel.request(self.request('places', 'catalog'), self.live)
+
+    async def plan(self, agent, group, name, message):
+        """Hold a new session until the caller has heard the plan and agreed. Nothing is started."""
+        message = plain(message.replace('\u2019', "'"))
+        if flat(message) in ('none', 'unknown'):
+            return 'What should its first task be?'
+        if long := toolong(message):
+            return long
+        found = await self.spots()
+        if 'groups' not in found:
+            return 'I cannot start sessions on that computer.'
+        await self.lookup()
+        check(self.live())
+        if flat(group) in ('unknown', 'none'):
+            # Put it beside what the call is about. The readback says where.
+            row = next((r for r in self.rows if r and r['target'] == self.target), None)
+            group = (row and (row['groups'] or self.places.get(self.target)) or [''])[0]
+        match = [g for g in found['groups'] if flat(g) == flat(group)] or [found['groups'][i - 1] for i in named(
+            group, [dict(label=g, provider='', groups=[]) for g in found['groups']])]
+        if len(match) != 1:
+            return (f'I see no group called {group}. ' if group and not match else '') + (
+                f"Which group should it go in? There is {listed(match or found['groups'])}.")
+        label = re.sub('[^a-zA-Z0-9]+', '-', name)[:30].strip('-')
+        if not label or flat(label) in ('unknown', 'none'):
+            return 'What should I call it?'
+        if flat(label) in [flat(n) for n in [*found['names'], *(r['label'] for r in self.rows if r)]]:
+            return f'There already is a session called {label}. What should I call the new one?'
+        start = dict(agent=agent, group=match[0], name=label)
+        target = digest(['start', start])
+        earlier = self.ledger.earlier(self.thread, target, message)
+        if 'outcome_unknown' in earlier:
+            return f'I may already have started {label}. Look at {match[0]} on the computer first.'
+        self.draft = Draft(secrets.token_hex(8), 'new', target, label, message, len(earlier), time.monotonic() + 90, start=start)
+        return self.draft.aloud()
+
     async def propose(self, to, message, previous):
         """Hold an instruction until the caller has heard it and agreed. Nothing is submitted."""
+        if previous and previous.start and flat(to) in ('selected', 'unknown', 'none', 'new', flat(previous.label)):
+            # It belongs to the session that is still to be started.
+            return await self.plan(**previous.start, message=message)
         message = plain(message.replace('\u2019', "'"))
-        limit = 400
-        if len(message) > limit:
-            words = len(message.split())
-            capacity = limit * words // len(message)
-            # If even one average word won't fit, estimate with five letters and a space.
-            estimate = several(capacity, 'word') + ' of that length' if capacity else f'{limit // 6} typical words'
-            return (f"Nothing was sent. Your instruction was too long at about {several(words, 'word')}. "
-                    f"The limit is {limit} characters, about {estimate}.")
+        if long := toolong(message):
+            return long
         word = to.casefold().removeprefix('session ').strip()
-        target = previous.target if previous and previous.target else self.target
+        target = previous.target if previous and previous.target and not previous.start else self.target
         if word in ('selected', 'unknown', 'none'):
             word = 'selected' if target else 'unknown'
         rows, slot = await self.lookup(os.getenv('PHONE_DEFAULT_SESSION') if word == 'unknown' else None)
@@ -592,6 +656,9 @@ class Call:
         if action == 'instruct' and dropping(arg['heard']):
             # Said before the readback began, it can look like the next message.
             action, slot, arg = 'cancel', None, arg['heard']
+        if action == 'instruct' and agreed(arg['heard'])[0] and assent(arg['message']):
+            # Said once more after it was sent, the word must not become a message. An agent could take it for a yes.
+            action, slot, arg = 'confirm', None, arg['heard']
         if draft and time.monotonic() > draft.expires:
             draft = None
             if action in ('confirm', 'repeat', 'cancel'):
@@ -621,12 +688,26 @@ class Call:
             if not draft:
                 return 'Say goodbye to end the call.', None
             action, arg = 'clarify', 'unclear'
+        if (draft and draft.start and action == 'new' and arg['message'] == draft.message and flat(arg['name']) != flat(draft.label)
+                and flat(arg['name']) in [flat(r['label']) for r in self.rows if r] and not re.search(r'(?i)\b(?:call|name)', arg['heard'])):
+            # "Let umbra do that instead" names a session that exists. The readback says who gets it.
+            action, arg = 'recipient', arg['name']
+        if action == 'recipient' and draft and draft.start:
+            # A listed session gets the task instead, or the name is that of another group.
+            rows, _ = await self.lookup()
+            groups = [flat(g) for g in (await self.spots()).get('groups', [])]
+            if flat(arg) in groups or not (re.fullmatch(NUMBER, arg.casefold().removeprefix('session ').strip()) or named(arg, rows)):
+                return await self.plan(**dict(draft.start, group=arg), message=draft.message), None
         if action == 'recipient':
             return (await self.propose(arg, draft.message, draft) if draft
                     else 'Nothing is waiting to be sent.'), None
+        if draft and draft.start and action == 'new' and assent(arg['heard']) and arg['message'] == draft.message:
+            action, arg = 'confirm', arg['heard']
         if (draft and draft.session and action == 'instruct' and arg['message'] == draft.message and assent(arg['heard'])
                 and arg['to'].casefold().removeprefix('session ') in ('selected', 'unknown', str(draft.session), draft.label.casefold())):
             action, arg = 'confirm', arg['heard']
+        if action == 'new':
+            reply, new = await self.plan(**{k: arg[k] for k in ('agent', 'group', 'name', 'message')}), self.draft
         if action == 'instruct':
             to, message = arg['to'], arg['message']
             if draft and draft.session and to.casefold().strip() == 'unknown':
@@ -635,26 +716,27 @@ class Call:
                 if draft.message.rstrip('.?!').casefold() not in message.casefold():
                     message = draft.plus(message)
             reply, new = await self.propose(to, message, draft), self.draft
+        if action in ('instruct', 'new'):
             if draft and new and new.target and (new.target, new.message) == (draft.target, draft.message):
                 self.draft = new._replace(unchanged=True)
                 reply = self.draft.aloud()
             return reply, None
         if action == 'cancel':
-            return 'Dropped. Nothing was sent.' if draft else 'Nothing is waiting.', None
+            return (f"Dropped. Nothing was {'started' if draft.start else 'sent'}." if draft else 'Nothing is waiting.'), None
         if action in ('confirm', 'repeat', 'clarify') and draft:
             self.draft = draft._replace(expires=time.monotonic() + 90, early=False)
             if action == 'clarify' and arg == 'two_agents':
                 return REASONS[arg], None
             if action == 'clarify':
                 heard = draft.session and read == draft.key
-                return (CONFIRM if heard else self.draft.aloud()), None
+                return (draft.confirm() if heard else self.draft.aloud()), None
             yes = action == 'confirm' and approves(arg, draft.session)
             if action == 'confirm' and draft.session and not yes and read == draft.key:
-                return CONFIRM, None
+                return draft.confirm(), None
             if yes and draft.session and read == draft.key and not (
                     type(words) is str and approves(words, draft.session)):
                 # The second listen, which never saw the draft, did not hear the same agreement.
-                return 'I did not clearly hear affirmative. ' + CONFIRM, None
+                return 'I did not clearly hear affirmative. ' + draft.confirm(), None
             # Agreement counts only for the draft that was read out completely and exactly.
             if not yes or draft.session is None or read != draft.key:
                 self.draft = self.draft._replace(early=yes)
@@ -673,6 +755,41 @@ class Call:
             self.draft = draft._replace(key=secrets.token_hex(8))
         self.dropped = draft is not None and self.draft is None
         return None, None
+
+    async def launch(self, item, draft):
+        """Start the session the caller agreed to, once."""
+        request = self.request('start', item, **draft.start, message=draft.message)
+        if not self.ledger.claim(self.thread, dict(request, target=draft.target), draft.sent):
+            return 'Duplicate or locked. Nothing was started.'
+        self.delivery = 'outcome_unknown'
+        group, row = draft.start['group'], None
+        try:
+            reply = await self.channel.request(request, self.live)
+            state = reply['state']
+            if state == 'refused':
+                self.ledger.release(request['operation'])
+                self.delivery, self.outcome = None, False
+                # Keep the plan. A later yes counts only after this new readback.
+                self.draft = draft._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90, unchanged=False, refused=True)
+                return self.draft.aloud()
+            if state != 'outcome_unknown':
+                check(re.fullmatch('[a-f0-9]{64}', reply['target']))
+                row = dict(target=reply['target'], provider=draft.start['agent'], label=draft.label, groups=[group])
+            self.ledger.finish(request['operation'], state)
+            self.delivery = state
+        except Exception:
+            state, row = 'outcome_unknown', None
+        unsure = f'I do not know whether {draft.label} was started. Look at {group} on the computer. Do not try again before that.'
+        self.sent.append(dict(to=draft.about(), message=draft.message, status=status(state) if row else unsure))
+        if row is None:
+            return unsure
+        self.started[row['target']] = row
+        self.catalog = self.ledger.slots(self.thread, [row])
+        self.rows += [None] * (len(self.catalog) - 1 - len(self.rows)) + [row]
+        self.follow(len(self.catalog), row, sent=True)
+        self.ledger.select(self.thread, row['target'])
+        self.target = row['target']
+        return f'Started {draft.label} in {group}. I can reach it in a minute or two, and will read its messages as they arrive.'
 
     async def respond(self, item, text, **how):
         self.quoting, self.question = None, False
@@ -715,6 +832,8 @@ class Call:
                         return reply
                     if agreement:
                         self.outcome = True
+                        if agreement.start:
+                            return await self.launch(item, agreement)
                         action, slot, arg = 'send', agreement.session, agreement.message
                 elif direct:
                     if needs_quote(tool):

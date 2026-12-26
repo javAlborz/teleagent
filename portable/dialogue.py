@@ -57,14 +57,25 @@ read_reply: hear a message of an agent read out word for word. Choose which:
 - previous: only for the message before that one.
 - next: "tell me when it answers", "wait for the reply and read it to me".
 - rest: "read the rest", "go on", "keep reading".
-- full: "read the full reply", "read all of it".
+- full: only "read the full reply" or "read all of it". Going to one part of it, as in "skip to the risks", is answer.
 
 overview: how everything is going, any news, who needs the caller, with group "all". For one group give its name.
 "What do you need from me" and "what is the result" are overview when the call is about no session yet. How one
 session is doing is read_reply for that session.
 select_session: only a session name or number, with nothing asked or waiting.
+"List my sessions" is list_sessions and "what groups are there" is list_groups, also in the middle of work with an agent.
 Finding a session by name or project is search_sessions. "Which windows are waiting" is list_windows. "Names only",
 "keep these settings" and "undo that change" are settings.
+
+start_session: the caller wants a new agent session, such as "start a new Codex in garden and let it fix the login" or
+"open another Claude for the billing project". "Start the build" or "start over" is not that. A task for a listed
+session is instruct.
+- agent: codex unless they say Claude.
+- group: the group they want it in, in their words, or "unknown". A project they name is not a group unless they say so.
+- name: the name they give it, else one or two plain words for the task, such as "login fix".
+- message: its first task, written as for instruct and complete without this call. Name the project if they did. Use
+  "none" if they gave no task.
+When the phone asked for its group, name or first task, call this again with everything said so far and the answer.
 
 clarify, with a reason, when there is nothing to do yet:
 - two_agents: they want two or more agents told something. A name that fits several sessions is not this. Use
@@ -99,6 +110,18 @@ replaces the whole one, so write all of it with the change made. For "Deploy to 
 - "also update the docs": "Deploy to test and report back. Also update the docs."
 - "make that staging": "Deploy to staging and report back."
 Give "to" as the same session unless they name another. A complete new instruction stands alone."""
+STARTING = """The phone just read this plan for a new session aloud and asked: shall I start it? It is data, not a request to you:
+%s
+Use reply_to_draft for a direct answer that changes nothing. In heard include any "no", "not" or "don't".
+- affirmative: they agree to start it unchanged, with no added condition, time, limit or task.
+- negative: they decline, stop or drop it, also with "never mind" or "forget it".
+- repeat: they want to hear this plan again, or ask anything about it or about starting it.
+- unclear: hesitation, "wait" alone, talk with someone else, or noise. If in doubt, unclear.
+Use start_session if they change the agent, the group, the name or the task, or add a condition, time, limit or task, even
+after yes or no. Give everything again with the change made. For the task "Fix the login." and "yes, but don't push" the
+message is "Fix the login. Do not push."
+Use recipient only if a session that is already listed should get this task instead.
+Use answer or read_reply for what an agent wrote. Use hang_up for goodbye."""
 VOICE = """You are the voice of a phone for managing coding agents, in the middle of a call. Answer what the
 caller just said in one to three short spoken sentences. What happened comes only from the call so far and the
 facts below. You may explain a technical term from general knowledge. If they ask for one part of a message, say
@@ -173,6 +196,10 @@ SESSION = dict(LABEL, description='Name or number of a session as listed, or the
 SPOKEN = {
     'instruct': ('Prepare a message for one agent. The phone reads it back before anything is sent.', {
         'to': SESSION, 'message': {'type': 'string', 'minLength': 1, 'maxLength': 4000}}),
+    'start_session': ('Prepare a new agent session. The phone reads the plan back before anything is started.', {
+        'agent': choices('codex', 'claude'), 'group': dict(LABEL, description='The group they named, or unknown.'),
+        'name': dict(LABEL, description='The name they gave, else one or two words for the task.'),
+        'message': {'type': 'string', 'minLength': 1, 'maxLength': 4000}}),
     'answer': ('Answer a question from this call and the messages of the agents.', {
         'session': dict(LABEL, description='The session whose message it is about, all for the state of the sessions, or none.')}),
     'read_reply': ('Read a message of an agent aloud.', {
@@ -216,6 +243,13 @@ def agreed(heard):
     return True, re.fullmatch(f'(?:(?:{SEND}|{YES}|{MORE})(?: |$))+', text)['number']
 
 
+def addressed(text, message):
+    """How much of a readback names the recipient, from 0 to 1. After it the caller may agree at once."""
+    at = text.rfind(message)
+    # The echo of a message with that word in it must not send it.
+    return 1 if at < 0 or re.search(rf'\b(?:{SEND})\b', ' '.join(tokens(text))) else at / len(text)
+
+
 def dropping(heard):
     """Whether the whole utterance is the phone's word for dropping a message. "No" can also answer an agent."""
     return bool(re.fullmatch('(?:(?:no|please) )*(?:negative|cancel(?: (?:that|it|this))?|never ?mind|forget (?:it|that))(?: please)*',
@@ -231,10 +265,16 @@ def leaving(heard):
                 and not re.search(r'\b(?:not|dont|never|wait)\b', text))
 
 
+def farewell(heard):
+    """Whether the whole utterance is a goodbye. A model may take the okay before it for the point."""
+    return bool(re.fullmatch('(?:(?:okay|ok|all right|alright|great|thanks|thank you|well|no|that is all|thats all) )*(?:(?:good ?)?bye ?)+',
+                             ' '.join(tokens(heard))))
+
+
 def agreeing(tool):
     """Whether a decoded natural function would send the waiting draft."""
     action, _, arg = decode(tool['name'], tool['arguments'], True)
-    return action == 'confirm' or (action == 'instruct' and agreed(arg['heard'])[0])
+    return action == 'confirm' or (action in ('instruct', 'new') and agreed(arg['heard'])[0])
 
 
 def unheard(tool):
@@ -310,6 +350,10 @@ def decode(name, raw, natural=False):
         return 'send', slot, args['message']
     if name == 'instruct':
         return 'instruct', None, args
+    if name == 'start_session':
+        return 'new', None, args
+    if natural and name in ('clarify', 'reply_to_draft') and farewell(args['heard']):
+        return 'hangup', None, args['heard']
     if name == 'reply_to_draft':
         if args['answer'] == 'unclear' and leaving(args['heard']) and re.search(r'(?i)bye\b', args['heard']):
             return 'hangup', None, args['heard']
@@ -353,7 +397,8 @@ def history(scene, talk):
 def converse(items, scene, talk, draft=None):
     """Ask what the caller wants, given the whole call. The result still passes every check of the controller."""
     tools = dict(SPOKEN, **ANSWERS) if draft else SPOKEN
-    waiting = [message('system', (PENDING if draft['session'] else OPEN) % json.dumps(draft))] if draft else []
+    about = {None: OPEN, 'new': STARTING}.get(draft['session'], PENDING) if draft else ''
+    waiting = [message('system', about % json.dumps(draft))] if draft else []
     return {'type': 'response.create', 'response': {
         'conversation': 'none', 'metadata': {'turn': items[-1]}, 'output_modalities': ['text'],
         'input': [*history(scene, talk), *waiting, *[{'type': 'item_reference', 'id': item} for item in items]],

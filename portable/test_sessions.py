@@ -43,6 +43,17 @@ class Synthetic:
         self.clipped = False
         # Agent windows as name, group and flags. Replies by label. A busy host refuses before anything is written.
         self.panes, self.replies, self.busy, self.recorded = None, {}, False, True
+        # What the starter was asked, where sessions can go and what becomes of a start.
+        self.starts, self.spots, self.begun = [], dict(groups=['Garden', 'studio', 'infra-main', 'bad\nname'], names=['shell']), 'accepted'
+
+    async def starter(self, request):
+        self.starts.append(request)
+        if request['action'] == 'places':
+            return self.spots
+        if request['action'] == 'start' and isinstance(self.begun, Exception):
+            raise self.begun
+        state = 'outcome_unknown' if isinstance(self.begun, Exception) else self.begun
+        return dict(state=state, **({'id': 'test_' + request['name']} if state in ('accepted', 'submitted_unconfirmed') else {}))
 
     async def rpc(self, route, body=None):
         self.routes.append(route)
@@ -112,7 +123,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await bridge.exchange(self.peer, {'pair': self.key}, self.port)
         self.peer['key'] = self.key
         self.fixture = Synthetic()
-        self.agent = Owner(self.key, self.fixture.rpc)
+        self.agent = Owner(self.key, self.fixture.rpc, self.fixture.starter)
         self.task = await self.attach()
         self.ledger = Ledger(self.root / 'test.db')
         self.active = True
@@ -511,6 +522,23 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         rows = [json.loads(l) for p in (self.root / 'calls').glob('*.jsonl') for l in p.read_text().splitlines()]
         self.assertEqual([r['before'] for r in rows if r['event'] == 'request'],
                          [None, 'Own answer 1.', 'Own answer 2.', None, None, 'Own answer 1.'])
+
+    async def test_a_new_session_over_a_whole_call(self):
+        def new(heard, message, name='umbra'):
+            return 'start_session', {'heard': heard, 'agent': 'codex', 'group': 'studio', 'name': name, 'message': message}
+        yes = ('reply_to_draft', {'heard': 'Affirmative.', 'answer': 'affirmative'})
+        prompts, _ = await self.conversations([
+            new('Start one.', 'none'), new('Run the tests.', 'Run the tests.'), yes, yes,
+            ('instruct', {'heard': 'Tell it.', 'to': '2', 'message': 'Stop.'}),
+        ], [('list_sessions', {'heard': 'List.'})], 'natural')
+        self.assertIn('What should its first task be?', prompts[1])
+        self.assertIn('exactly as written', prompts[2])
+        self.assertIn('New codex session in studio, called umbra. Its first task: Run the tests. Shall I start it?', prompts[2])
+        self.assertIn('Started umbra in studio.', prompts[3])
+        self.assertIn('Nothing is waiting', prompts[4])
+        self.assertIn('To session 2, Test two: Stop.', prompts[5])
+        self.assertEqual([r['message'] for r in self.fixture.starts if r['action'] == 'start'], ['Run the tests.'])
+        self.assertFalse(self.fixture.sent)
 
     async def test_a_condition_the_model_missed_is_not_lost(self):
         def said(heard):

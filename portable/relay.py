@@ -78,7 +78,7 @@ async def publish(peer, owner, port=PORT):
             except Exception:
                 # The final native write may have happened. Never return local
                 # exception strings, native identifiers or file names.
-                result = {'state': 'outcome_unknown' if request['action'] == 'send' else 'unavailable'}
+                result = {'state': 'outcome_unknown' if request['action'] in ('send', 'start') else 'unavailable'}
             await write(writer, {'operation': op, 'result': result})
     finally:
         writer.close()
@@ -133,7 +133,7 @@ class Channel:
             await write(writer, data)
             reply = await read(reader)
             if 'ready' in reply:
-                check(data['action'] in ('read', 'send') and reply['ready'] == data['operation'])
+                check(data['action'] in ('read', 'send', 'start') and reply['ready'] == data['operation'])
                 check(not result.done() and self.current(key) and live())
                 await write(writer, {'commit': mac(key, 'commit', reply['nonce'], data)})
                 reply = await read(reader)

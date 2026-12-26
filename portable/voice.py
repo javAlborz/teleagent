@@ -12,7 +12,7 @@ import copy
 import websockets
 
 from dialogue import (MODELS, EFFORTS, MODES, agreeing, converse, respond, route, completed, needs_quote,
-                      quote, quoted, tokens, unheard)
+                      quote, quoted, tokens, unheard, addressed)
 from inventory import check, report, snapshot
 from frames import frame, send, ASK, ANSWER, START, NO_CREDIT
 
@@ -166,6 +166,8 @@ class Output:
         self.answering = False
         # What is being said, what a sound interrupted, and own answers for the call log.
         self.telling_now, self.kept, self.own = None, None, []
+        # The readback whose recipient the caller had heard when they began to speak.
+        self.named = None
         # The choice for an utterance that the next sound cut short.
         self.first = None
         # The last 0.8 seconds that left this process, to pick up the thread again.
@@ -247,9 +249,16 @@ class Output:
                 and len(self.audio) <= tail):
             self.read = self.reading['key']
 
+    def name(self):
+        """Note whether the caller has heard who gets the message. From there on an agreement counts."""
+        if (self.reading and self.draft and self.reading['exact'] and self.reading['complete'] and self.played >=
+                (self.played + len(self.audio)) * addressed(self.reading['text'], self.draft['message'])):
+            self.named = self.reading['key']
+
     def goes_on(self, tool, rest, news, reading):
-        """Whether a readback goes on where the caller spoke. It counts as read only when it has all been played."""
+        """Whether a readback goes on where the caller spoke. After an "um" it always does."""
         return bool(self.draft and rest and reading and reading['exact'] and reading['complete']
+                    and not (self.named and agreeing(tool))
                     and reading['key'] == self.draft['key'] != self.read and (agreeing(tool) or unheard(tool)))
 
     async def collect(self, ws, item, field, value):
@@ -280,7 +289,8 @@ class Output:
             value = tool
             if value is not None:
                 self.parts.setdefault('quote', None)
-                self.parts.update(turn=len(self.consumed), read=self.read)
+                read = self.named if self.named and agreeing(value) else self.read
+                self.parts.update(turn=len(self.consumed), read=read)
         if value is not None and self.mode == 'hybrid' and len(self.parts) < 2:
             return
         self.committed = None
@@ -300,8 +310,9 @@ class Output:
                 self.audio.extend(rest)
             else:
                 await self.speak(ws, *words)
-            self.telling = news
+            self.telling, self.named = news, None
             return
+        self.named = None
         if self.mode == 'natural' and value is not None:
             self.spoke('caller', json.loads(value['arguments'])['heard'])
         if value is None:
@@ -346,6 +357,7 @@ class Output:
                 self.overlap = self.committed is not None or self.pending is not None
                 # The closing "Shall I send it?" lasts a second. Before it, the whole message has been read.
                 self.settle(tail=7200)
+                self.name()
                 if self.mode == 'natural' and self.telling_now and (self.audio or self.talking):
                     self.kept = (self.telling_now, b'' if self.talking else self.recent + bytes(self.audio),
                                  self.telling, self.reading)

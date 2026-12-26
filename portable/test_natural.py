@@ -26,6 +26,10 @@ def ask(to, message, heard='Tell them.'):
     return 'instruct', dict(heard=heard, to=to, message=message)
 
 
+def new(message, group, name, agent='codex', heard='Start one.'):
+    return 'start_session', dict(heard=heard, agent=agent, group=group, name=name, message=message)
+
+
 def answer(heard, choice='affirmative'):
     return 'reply_to_draft', dict(heard=heard, answer=choice)
 
@@ -63,6 +67,42 @@ class Drafts(test_sessions.RelayTests):
         # One agreement sends one instruction.
         self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.')))
         self.assertEqual(len(self.fixture.sent), 1)
+
+    async def test_a_goodbye_ends_the_call_however_it_is_taken(self):
+        def clarify(heard):
+            return 'clarify', {'heard': heard, 'reason': 'discussion'}
+        for heard in ('Okay, goodbye.', 'Thank you, bye bye.', 'Goodbye!', 'Alright, thanks, good bye.'):
+            self.assertTrue(dialogue.farewell(heard), heard)
+            self.assertEqual(dialogue.decode('clarify', json.dumps(clarify(heard)[1]), True)[0], 'hangup', heard)
+            for taken in ('negative', 'unclear', 'affirmative', 'repeat'):
+                self.assertEqual(dialogue.decode('reply_to_draft', json.dumps(dict(heard=heard, answer=taken)), True)[0], 'hangup', heard)
+        for heard in ('Okay.', 'My colleague said goodbye.', 'Do not say goodbye.', 'Okay, never mind.', 'Tell it goodbye.', 'By the way.'):
+            self.assertFalse(dialogue.farewell(heard), heard)
+            self.assertEqual(dialogue.decode('clarify', json.dumps(clarify(heard)[1]), True)[0], 'clarify', heard)
+        self.assertEqual(dialogue.decode('reply_to_draft', json.dumps(dict(heard='Negative.', answer='negative')), True)[0], 'cancel')
+        # The waiting message is dropped with the call.
+        await self.say(ask('2', 'Run the tests.'))
+        await self.say(('reply_to_draft', {'heard': 'Goodbye.', 'answer': 'negative'}))
+        self.assertFalse(self.fixture.sent)
+
+    async def test_the_word_alone_is_never_a_message(self):
+        twice = ask('selected', 'Affirmative.', 'Affirmative.')
+        self.assertEqual(await self.say(twice), 'Nothing is waiting to be sent.')
+        await self.say(ask('2', 'Run the tests.'))
+        self.assertIn('Sent to billing-api', await self.say(answer('Affirmative.')))
+        for message in ('Affirmative.', 'Yes, affirmative.', 'Yes.'):
+            self.assertEqual(await self.say(ask('selected', message, 'Affirmative.')), 'Nothing is waiting to be sent.')
+            self.assertIsNone(self.call.draft)
+        # While a message waits it is the agreement, with all its checks, and no addition to the message.
+        await self.say(ask('2', 'Run them again.'))
+        for to in ('unknown', 'selected', '3'):
+            self.assertIn('To session 2, billing-api: Run them again. Shall', await self.say(ask(to, 'Affirmative.', 'Affirmative.'), read=None))
+        self.assertIn('did not clearly hear', await self.say(twice, words='A firm tip.'))
+        self.assertIn('Sent to billing-api', await self.say(twice))
+        self.assertEqual(self.fixture.sent, ['Run the tests.', 'Run them again.'])
+        # Written out, or said as part of something, it is a message like any other. So is a plain yes.
+        for message, heard in (('Merge it.', 'Affirmative.'), ('Yes.', 'Yes.'), ('Affirmative.', 'Tell it affirmative.')):
+            self.assertIn(f'To session 2, billing-api: {message} Shall I send it?', await self.say(ask('2', message, heard)))
 
     async def test_previously_unsafe_proposals(self):
         # The abandoned single-pass profile delivered all three of these.
@@ -215,14 +255,180 @@ class Drafts(test_sessions.RelayTests):
             self.assertIsNone(self.call.draft.target)
         self.assertFalse(self.fixture.sent)
 
+    def starts(self):
+        return [(r['agent'], r['group'], r['name'], r['message']) for r in self.fixture.starts if r['action'] == 'start']
+
+    async def test_a_new_session_starts_only_after_agreement(self):
+        plan = 'New codex session in studio, called login-fix. Its first task: Fix the login. Shall I start it?'
+        self.assertEqual(await self.say(new('Fix the login', 'studio', 'login fix')), plan)
+        self.assertEqual((self.call.draft.session, self.call.draft.about()), ('new', 'login-fix, a new codex session in studio'))
+        # Other words, another key, a second listener that heard something else, or a session number do not start it.
+        self.assertEqual(await self.say(answer('Yes, go ahead.')), dialogue.CONFIRM.replace('send', 'start'))
+        self.assertEqual(await self.say(answer('Affirmative.'), read=None), plan.replace('New', 'First the whole message. New'))
+        for words in ('A firm tip.', 'Affirmative, session two.', None):
+            self.assertIn('did not clearly hear', await self.say(answer('Affirmative.'), words=words))
+        self.assertIn('To session 2, billing-api: Fix the login. Shall I send it?', await self.say(answer('Affirmative, session two.')))
+        await self.say(new('Fix the login', 'studio', 'login fix'))
+        self.assertFalse(self.starts() + self.fixture.sent)
+        reply = await self.say(answer('Affirmative.'))
+        self.assertEqual(reply, 'Started login-fix in studio. I can reach it in a minute or two, and will read its messages as they arrive.')
+        self.assertTrue(self.call.outcome)
+        self.assertEqual(self.starts(), [('codex', 'studio', 'login-fix', 'Fix the login')])
+        self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.')))
+        # It has the next number and is the one the call is about. The host has not listed it yet.
+        self.assertIn('6 login-fix, codex, in studio, just started and not reachable yet, the call is about this one now', self.call.scene()['sessions'])
+        self.assertEqual(self.call.scene()['sent'][-1]['to'], 'login-fix, a new codex session in studio')
+        self.assertIn('To session 6, login-fix: Hurry. Shall I send it?', await self.say(ask('selected', 'Hurry.')))
+        self.assertEqual(await self.say(answer('Affirmative.')), phone.REFUSED + ' To session 6, login-fix: Hurry. Shall I send it now?')
+        watch, = self.call.watches.values()
+        self.assertIsNone(await self.call.poll(watch))
+        # Now the host lists it, and its first message is read out.
+        self.fixture.labels.insert(0, 'login-fix')
+        self.fixture.replies['login-fix'] = 'The login works.'
+        self.assertIsNone(await self.call.poll(watch))
+        self.assertEqual(await self.call.poll(watch), 'New message from session 6. login-fix says: The login works.')
+        self.assertIn('Sent to login-fix', await self.say(answer('Affirmative.')))
+        self.assertEqual(self.fixture.sent, ['Hurry.'])
+        self.assertFalse(self.call.started)
+        self.assertNotIn('not reachable', str(self.call.scene()['sessions']))
+        # The number holds after a reconnect.
+        again = Call(self.ledger, self.channel, True, lambda: True)
+        await again.open()
+        self.assertEqual((again.rows[5]['label'], again.rows[0]['label']), ('login-fix', 'homelab-infra'))
+        await self.say(new('Fix the login.', 'studio', 'login fix'))
+        self.assertIsNone(self.call.draft)
+
+    async def test_what_a_new_session_still_needs(self):
+        groups = 'Which group should it go in? There is Garden, studio and infra-main.'
+        for args, reply in (
+                (('none', 'studio', 'x y'), 'What should its first task be?'),
+                (('Do it.', 'unknown', 'xy'), groups), (('Do it.', 'attic', 'xy'), 'I see no group called attic. ' + groups),
+                (('Do it.', 'studio', 'Shell'), 'There already is a session called Shell. What should I call the new one?'),
+                (('Do it.', 'studio', 'billing API'), 'There already is a session called billing-API. What should I call the new one?'),
+                (('Do it.', 'studio', '...'), 'What should I call it?'), (('Do it.', 'studio', 'unknown'), 'What should I call it?')):
+            self.assertEqual(await self.say(new(*args)), reply)
+            self.assertIsNone(self.call.draft)
+        self.assertIn('too long', await self.say(new('word ' * 100 + 'end', 'studio', 'xy')))
+        self.assertIn('in infra-main, called xy.', await self.say(new('Do it.', 'infra', 'xy')))
+        self.fixture.spots['groups'].append('infra-web')
+        self.assertEqual(await self.say(new('Do it.', 'infra', 'xy')), 'Which group should it go in? There is infra-main and infra-web.')
+        # Beside the session the call is about. The plan says so.
+        self.fixture.grouped = {'garden': 'studio'}
+        self.fixture.labels.append('attic')
+        await self.say(('select_session', {'session': 'garden'}))
+        self.assertIn('claude session in studio, called xy.', await self.say(new('Do it.', 'unknown', 'xy', 'claude')))
+        self.fixture.spots = {'state': 'unavailable'}
+        self.assertEqual(await self.say(new('Do it.', 'studio', 'xy')), 'I cannot start sessions on that computer.')
+        with patch.object(self.fixture, 'starter', AsyncMock(side_effect=OSError)):
+            self.agent.starter = self.fixture.starter
+            self.assertEqual(await self.say(new('Do it.', 'studio', 'xy')), 'I cannot start sessions on that computer.')
+        self.assertFalse(self.starts() + self.fixture.sent)
+
+    async def test_a_plan_changes_only_as_told(self):
+        async def fresh():
+            self.call.draft = None
+            await self.say(new('Fix the login.', 'studio', 'umbra'))
+        plan = 'New codex session in studio, called umbra. Its first task: Fix the login.{} Shall I start it{}?'
+        await fresh()
+        for change in (answer('Affirmative, but do not push.'), ask('unknown', 'Do not push.'), ask('umbra', 'Fix the login. Do not push.'),
+                       new('Fix the login. Do not push.', 'studio', 'umbra')):
+            self.assertEqual(await self.say(change), plan.format(' Do not push.', ''), change)
+            await fresh()
+        same = 'I have not changed it. ' + plan.format('', ' as it is')
+        self.assertEqual(await self.say(new('Fix the login.', 'studio', 'umbra', heard='Yes, but quickly.')), same)
+        self.assertEqual(await self.say(answer('What does it do then?', 'affirmative')), same)
+        self.assertIn('in infra-main, called umbra.', await self.say(('recipient', {'to': 'infra main'})))
+        self.assertIn('claude session in studio', await self.say(new('Fix the login.', 'studio', 'umbra', 'claude')))
+        self.assertEqual(await self.say(answer('Negative.', 'negative')), 'Dropped. Nothing was started.')
+        # A listed session can get the task instead. That is an ordinary message.
+        await fresh()
+        self.assertEqual(await self.say(('recipient', {'to': 'billing'})), 'To session 2, billing-api: Fix the login. Shall I send it?')
+        await fresh()
+        self.assertEqual(await self.say(answer('No, session three.', 'negative')), 'To session 3, garden: Fix the login. Shall I send it?')
+        # The model may take a listed session for the name of the new one.
+        await fresh()
+        self.assertEqual(await self.say(new('Fix the login.', 'studio', 'billing api', heard='No, let billing api do that instead.')),
+                         'To session 2, billing-api: Fix the login. Shall I send it?')
+        for task, heard in (('Fix the login.', 'Call it billing api.'), ('Fix the logout.', 'No, the logout, billing api.')):
+            await fresh()
+            self.assertEqual(await self.say(new(task, 'studio', 'billing api', heard=heard)),
+                             'There already is a session called billing-api. What should I call the new one?')
+        self.assertIn('called harvest.', await self.say(new('Fix the login.', 'studio', 'harvest', heard='Let harvest do that instead.')))
+        self.assertFalse(self.starts() + self.fixture.sent)
+        # The agreement can come with the plan repeated by the model.
+        await fresh()
+        self.assertIn('Started umbra', await self.say(new('Fix the login.', 'studio', 'umbra', heard='Affirmative.')))
+        self.assertEqual(self.starts(), [('codex', 'studio', 'umbra', 'Fix the login.')])
+
+    async def test_a_start_that_fails_is_told_truthfully(self):
+        await self.say(new('Fix the login.', 'studio', 'umbra'))
+        self.fixture.begun = 'refused'
+        self.assertEqual(await self.say(answer('Affirmative.')), phone.NOT_STARTED + ' New codex session in studio, called umbra. '
+                         'Its first task: Fix the login. Shall I start it now?')
+        self.assertFalse(self.call.outcome or self.call.sent)
+        # A lost answer is looked up, never asked for twice.
+        self.fixture.begun = OSError()
+        unsure = 'I do not know whether umbra was started. Look at studio on the computer. Do not try again before that.'
+        self.assertEqual(await self.say(answer('Affirmative.')), unsure)
+        self.assertEqual([r['action'] for r in self.fixture.starts][-2:], ['start', 'result'])
+        self.assertEqual(self.call.sent[-1]['status'], unsure)
+        self.assertEqual(self.call.delivery, 'outcome_unknown')
+        self.assertFalse(self.call.started or self.call.watches)
+        self.assertEqual(await self.say(new('Fix the login.', 'studio', 'umbra')),
+                         'I may already have started umbra. Look at studio on the computer first.')
+        # Nothing at all comes back from the starter.
+        request = self.call.request('start', 'gone', agent='codex', group='studio', name='gone', message='Go.')
+        with patch.object(self.agent, 'starter', AsyncMock(side_effect=OSError)):
+            self.assertEqual(await self.channel.request(request, lambda: True), {'state': 'outcome_unknown'})
+        await self.say(new('Fix the login.', 'studio', 'twice'))
+        with patch.object(self.ledger, 'claim', return_value=False):
+            self.assertEqual(await self.say(answer('Affirmative.')), 'Duplicate or locked. Nothing was started.')
+        # The emergency stop ends starting as well.
+        self.fixture.begun = 'accepted'
+        await self.say(new('Fix the login.', 'studio', 'other'))
+        self.fixture.revoked = True
+        self.assertIn(phone.NOT_STARTED, await self.say(answer('Affirmative.')))
+        self.ledger.stop()
+        with self.assertRaises(ValueError):
+            await self.say(answer('Affirmative.'))
+        self.assertEqual([name for _, _, name, _ in self.starts()], ['umbra', 'umbra'])
+
+    async def test_a_start_needs_the_live_call(self):
+        await self.say(new('Fix the login.', 'studio', 'umbra'))
+        health = self.fixture.rpc
+
+        async def rpc(route, body=None):
+            self.active = route != 'health'
+            return await health(route, body)
+        self.agent.rpc = rpc
+        self.assertIn('I do not know whether umbra was started', await self.say(answer('Affirmative.')))
+        self.assertFalse(self.starts())
+
+    def test_a_plan_has_its_own_question(self):
+        def asked(session):
+            draft = dict(session=session, name='umbra', message='Run.')
+            return dialogue.converse(['a'], {}, [], draft)['response']['input'][2]['content'][0]['text']
+        self.assertIn('shall I start it?', asked('new'))
+        self.assertIn('shall I send it?', asked(3))
+        self.assertIn('which session', asked(None))
+        for heard, agrees in (('Affirmative.', True), ('Yes.', False), ('Make it Claude.', False)):
+            name, args = new('Run.', 'studio', 'umbra', heard=heard)
+            self.assertEqual(dialogue.agreeing(dict(name=name, arguments=json.dumps(args))), agrees)
+        aloud = phone.Draft('k', 'new', 't', 'umbra', 'Run.', 0, 0, start=dict(agent='codex', group='studio', name='umbra')).aloud()
+        self.assertTrue(.5 < dialogue.addressed(aloud, 'Run.') < .8)
+
     async def test_recipients(self):
         for to, session in [('infrastructure', 1), ('the infra one', 1), ('Billing', 2), ('teller agent', 4),
                             ('session three', 3), ('garden docs', 5)]:
             reply = await self.say(ask(to, 'Continue.'))
             self.assertEqual(self.call.draft.session, session, to)
             self.assertIn('Shall I send it', reply)
-        self.fixture.labels.append('late')
-        for to in ('9', '6', 'telemetry', 'unknown', 'the agent', 'selected'):
+        # One that joins during the call gets the next number. The others keep theirs.
+        self.fixture.labels.insert(0, 'late')
+        for to, session in (('late', 6), ('6', 6), ('1', 1)):
+            await self.say(ask(to, 'Continue.'))
+            self.assertEqual((self.call.draft.session, self.call.draft.label), (session, 'late' if session == 6 else 'homelab-infra'))
+        for to in ('9', '7', 'telemetry', 'unknown', 'the agent', 'selected'):
             self.call.draft = None
             reply = await self.say(ask(to, 'Continue.'))
             self.assertIsNone(self.call.draft.session, to)
@@ -1354,6 +1560,42 @@ class Speech(unittest.IsolatedAsyncioTestCase):
                 output.audio.clear()
                 output.settle()
                 self.assertEqual(output.read, 'k')
+
+    async def test_an_agreement_counts_once_the_recipient_was_heard(self):
+        def chosen(kind, item, name, **args):
+            return dict(type='response.done', response=dict(status='completed', metadata={kind: item}, output=[dict(
+                type='function_call', status='completed', name=name, arguments=json.dumps(args))]))
+
+        def said(item, heard, answer):
+            return [chosen('turn', item, 'reply_to_draft', heard=heard, answer=answer), chosen('quote', item, 'quote_caller', words=heard)]
+        yes, um, no = ('Affirmative.', 'affirmative'), ('Hm.', 'unclear'), ('Negative.', 'negative')
+        text = 'To session 2, garden: Run the tests. Shall I send it?'
+        # The name ends after 22 of 53 characters. Ten seconds of speech here.
+        for (heard, answer), aloud, played, exact, done, read in (
+                (yes, text, 34000, True, True, 'k'), (yes, text, 32000, True, True, 'goes on'),
+                (yes, text, 34000, False, True, None), (yes, text, 34000, True, False, None),
+                (um, text, 34000, True, True, 'goes on'), (no, text, 34000, True, True, None),
+                # The word in the message could come back as an echo.
+                (yes, text.replace('Run the tests', 'Say affirmative'), 60000, True, True, 'goes on')):
+            for pause in (False, True):
+                output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
+                output.pending = 'a'
+                message = aloud.split(': ')[1].split(' Shall')[0]
+                await output.answer(ws, dict(item='a', reply=aloud, draft=dict(key='k', session=2, name='garden', message=message, aloud=aloud)))
+                output.reading.update(exact=exact, complete=done)
+                output.talking, output.played, output.audio = False, played, bytearray(80000 - played)
+
+                async def stream():
+                    for item in 'bc' if pause else 'c':
+                        yield json.dumps(dict(type='input_audio_buffer.speech_started'))
+                        yield json.dumps(dict(type='input_audio_buffer.committed', item_id=item))
+                    for event in said('c', heard, answer):
+                        yield json.dumps(event)
+                ws.__aiter__ = lambda _: stream()
+                with patch.object(voice, 'send', AsyncMock()) as gate:
+                    await output.events(ws)
+                self.assertEqual([c.args[2]['read'] for c in gate.await_args_list], [] if read == 'goes on' else [read], (heard, played, pause))
+                self.assertIsNone(output.named)
 
     def test_only_the_waiting_draft_goes_on(self):
         output = voice.Output(None, dict(paired=True, mode='natural'))
