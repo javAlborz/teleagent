@@ -74,9 +74,16 @@ class Drafts(test_sessions.RelayTests):
         for heard in ('Okay, goodbye.', 'Thank you, bye bye.', 'Goodbye!', 'Alright, thanks, good bye.'):
             self.assertTrue(dialogue.farewell(heard), heard)
             self.assertEqual(dialogue.decode('clarify', json.dumps(clarify(heard)[1]), True)[0], 'hangup', heard)
+            for taken in ('negative', 'unclear', 'affirmative', 'repeat'):
+                self.assertEqual(dialogue.decode('reply_to_draft', json.dumps(dict(heard=heard, answer=taken)), True)[0], 'hangup', heard)
         for heard in ('Okay.', 'My colleague said goodbye.', 'Do not say goodbye.', 'Okay, never mind.', 'Tell it goodbye.', 'By the way.'):
             self.assertFalse(dialogue.farewell(heard), heard)
             self.assertEqual(dialogue.decode('clarify', json.dumps(clarify(heard)[1]), True)[0], 'clarify', heard)
+        self.assertEqual(dialogue.decode('reply_to_draft', json.dumps(dict(heard='Negative.', answer='negative')), True)[0], 'cancel')
+        # The waiting message is dropped with the call.
+        await self.say(ask('2', 'Run the tests.'))
+        await self.say(('reply_to_draft', {'heard': 'Goodbye.', 'answer': 'negative'}))
+        self.assertFalse(self.fixture.sent)
 
     async def test_the_word_alone_is_never_a_message(self):
         twice = ask('selected', 'Affirmative.', 'Affirmative.')

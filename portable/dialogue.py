@@ -352,12 +352,12 @@ def decode(name, raw, natural=False):
         return 'instruct', None, args
     if name == 'start_session':
         return 'new', None, args
+    if natural and name in ('clarify', 'reply_to_draft') and farewell(args['heard']):
+        return 'hangup', None, args['heard']
     if name == 'reply_to_draft':
         if args['answer'] == 'unclear' and leaving(args['heard']) and re.search(r'(?i)bye\b', args['heard']):
             return 'hangup', None, args['heard']
         return {'affirmative': 'confirm', 'negative': 'cancel', 'repeat': 'repeat', 'unclear': 'unsure'}[args['answer']], None, args['heard']
-    if natural and name == 'clarify' and farewell(args['heard']):
-        return 'hangup', None, args['heard']
     if name == 'settings':
         option = args['option']
         return 'settings', None, int(option) if option.isdigit() else option
