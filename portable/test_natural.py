@@ -68,6 +68,16 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.')))
         self.assertEqual(len(self.fixture.sent), 1)
 
+    async def test_a_goodbye_ends_the_call_however_it_is_taken(self):
+        def clarify(heard):
+            return 'clarify', {'heard': heard, 'reason': 'discussion'}
+        for heard in ('Okay, goodbye.', 'Thank you, bye bye.', 'Goodbye!', 'Alright, thanks, good bye.'):
+            self.assertTrue(dialogue.farewell(heard), heard)
+            self.assertEqual(dialogue.decode('clarify', json.dumps(clarify(heard)[1]), True)[0], 'hangup', heard)
+        for heard in ('Okay.', 'My colleague said goodbye.', 'Do not say goodbye.', 'Okay, never mind.', 'Tell it goodbye.', 'By the way.'):
+            self.assertFalse(dialogue.farewell(heard), heard)
+            self.assertEqual(dialogue.decode('clarify', json.dumps(clarify(heard)[1]), True)[0], 'clarify', heard)
+
     async def test_the_word_alone_is_never_a_message(self):
         twice = ask('selected', 'Affirmative.', 'Affirmative.')
         self.assertEqual(await self.say(twice), 'Nothing is waiting to be sent.')

@@ -43,16 +43,6 @@ even if it is only "stop", unless they now ask the phone itself for something, s
   Keep every task, condition, limit, negation, name, file and number. Never add steps, reasons, permission,
   remarks or decisions that the caller did not give.
 
-start_session: the caller wants a new agent session, such as "start a new Codex in garden and let it fix the login" or
-"open another Claude for the billing project". "Start the build" or "start over" is not that. A task for a listed
-session is instruct.
-- agent: codex unless they say Claude.
-- group: the group they want it in, in their words, or "unknown". A project they name is not a group unless they say so.
-- name: the name they give it, else one or two plain words for the task, such as "login fix".
-- message: its first task, written as for instruct and complete without this call. Name the project if they did. Use
-  "none" if they gave no task.
-When the phone asked for its group, name or first task, call this again with everything said so far and the answer.
-
 answer: any question about this call, the sessions or what an agent wrote, and any request for one part of a
 message, its meaning or a summary. Someone who wants it shorter, such as "read the rest summarized", "don't read it
 all, just the gist" or "too long", wants answer, never read_reply. A question that goes on from the last answer,
@@ -67,14 +57,25 @@ read_reply: hear a message of an agent read out word for word. Choose which:
 - previous: only for the message before that one.
 - next: "tell me when it answers", "wait for the reply and read it to me".
 - rest: "read the rest", "go on", "keep reading".
-- full: "read the full reply", "read all of it".
+- full: only "read the full reply" or "read all of it". Going to one part of it, as in "skip to the risks", is answer.
 
 overview: how everything is going, any news, who needs the caller, with group "all". For one group give its name.
 "What do you need from me" and "what is the result" are overview when the call is about no session yet. How one
 session is doing is read_reply for that session.
 select_session: only a session name or number, with nothing asked or waiting.
+"List my sessions" is list_sessions and "what groups are there" is list_groups, also in the middle of work with an agent.
 Finding a session by name or project is search_sessions. "Which windows are waiting" is list_windows. "Names only",
 "keep these settings" and "undo that change" are settings.
+
+start_session: the caller wants a new agent session, such as "start a new Codex in garden and let it fix the login" or
+"open another Claude for the billing project". "Start the build" or "start over" is not that. A task for a listed
+session is instruct.
+- agent: codex unless they say Claude.
+- group: the group they want it in, in their words, or "unknown". A project they name is not a group unless they say so.
+- name: the name they give it, else one or two plain words for the task, such as "login fix".
+- message: its first task, written as for instruct and complete without this call. Name the project if they did. Use
+  "none" if they gave no task.
+When the phone asked for its group, name or first task, call this again with everything said so far and the answer.
 
 clarify, with a reason, when there is nothing to do yet:
 - two_agents: they want two or more agents told something. A name that fits several sessions is not this. Use
@@ -264,6 +265,12 @@ def leaving(heard):
                 and not re.search(r'\b(?:not|dont|never|wait)\b', text))
 
 
+def farewell(heard):
+    """Whether the whole utterance is a goodbye. A model may take the okay before it for the point."""
+    return bool(re.fullmatch('(?:(?:okay|ok|all right|alright|great|thanks|thank you|well|no|that is all|thats all) )*(?:(?:good ?)?bye ?)+',
+                             ' '.join(tokens(heard))))
+
+
 def agreeing(tool):
     """Whether a decoded natural function would send the waiting draft."""
     action, _, arg = decode(tool['name'], tool['arguments'], True)
@@ -349,6 +356,8 @@ def decode(name, raw, natural=False):
         if args['answer'] == 'unclear' and leaving(args['heard']) and re.search(r'(?i)bye\b', args['heard']):
             return 'hangup', None, args['heard']
         return {'affirmative': 'confirm', 'negative': 'cancel', 'repeat': 'repeat', 'unclear': 'unsure'}[args['answer']], None, args['heard']
+    if natural and name == 'clarify' and farewell(args['heard']):
+        return 'hangup', None, args['heard']
     if name == 'settings':
         option = args['option']
         return 'settings', None, int(option) if option.isdigit() else option
