@@ -77,7 +77,7 @@ class Synthetic:
         if route == 'prepare':
             self.on_prepare()
             return dict(id=body['id'], label=body['id'][5:], planHash='3' * 64, request=dict(
-                operationId=body['operationId'], message=body['message'], provider=self.provider,
+                operationId=body['operationId'], message=body['message'], provider=self.kinds.get(body['id'][5:], self.provider),
                 sessionFingerprint='a' * 64, expectedTurnId='new' if self.drift else 'turn'))
         if route == 'forward' and self.busy:
             raise ValueError('409')
@@ -475,37 +475,39 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_natural_call_resume_and_lock(self):
         def ask(to, message):
             return 'instruct', {'heard': 'Tell them.', 'to': to, 'message': message}
-        yes = ('reply_to_draft', {'heard': 'Yes.', 'answer': 'yes'})
+        yes = ('reply_to_draft', {'heard': 'Affirmative.', 'answer': 'affirmative'})
         prompts, gate = await self.conversations([
             ask('two', 'Review it. Do not deploy.'),
-            ('recipient', {'to': '1'}),
+            ('recipient', {'heard': 'Session one.', 'to': '1'}),
             yes,
             ask('selected', 'Run the tests.'),
-            ('read_reply', {'session': '2', 'which': 'last'}),
-        ], [yes, ask('selected', 'Stop.'), yes, ('delivery_status', {})], 'natural')
+            ('read_reply', {'heard': 'Read it.', 'session': '2', 'which': 'last'}),
+        ], [yes, ask('selected', 'Stop.'), yes, ('read_reply', {'heard': 'Read it.', 'session': '2', 'which': 'last'}),
+            ('list_sessions', {'heard': 'List.'})], 'natural')
         self.assertIn('exactly as written', prompts[1])
-        self.assertIn('To session 2, Test two: Review it. Do not deploy. Shall I send it? Yes or no?', prompts[1])
-        self.assertIn('To session 1, Test one: Review it. Do not deploy. Shall I send it? Yes or no?', prompts[2])
+        self.assertIn('To session 2, Test two: Review it. Do not deploy. Shall I send it? Affirmative or negative?', prompts[1])
+        self.assertIn('To session 1, Test one: Review it. Do not deploy. Shall I send it? Affirmative or negative?', prompts[2])
         self.assertIn('Sent to Test one. I will read', prompts[3])
         self.assertIn('To session 1, Test one: Run the tests.', prompts[4])
         self.assertIn('I dropped the waiting draft.', prompts[5])
         self.assertNotIn('exactly as written', prompts[5])
         self.assertIn('Nothing is waiting', prompts[7])
         self.assertIn('To session 2, Test two: Stop.', prompts[8])
-        self.assertIn('I cannot tell whether it is done', prompts[10])
+        self.assertIn('Test two still says: example.', prompts[10])
+        self.assertIn('2, Test two, selected.', prompts[11])
         self.assertEqual(self.fixture.sent, ['Review it. Do not deploy.', 'Stop.'])
         self.assertFalse(gate.ledger.unlocked())
         self.assertTrue(self.fixture.revoked)
 
     async def test_a_condition_the_model_missed_is_not_lost(self):
         def said(heard):
-            return 'reply_to_draft', {'heard': heard, 'answer': 'yes'}
+            return 'reply_to_draft', {'heard': heard, 'answer': 'affirmative'}
         prompts, _ = await self.conversations([
             ('instruct', {'heard': 'Tell them.', 'to': '2', 'message': 'Run the tests.'}),
             said('Is it safe to send it?'),
             said('Yes, but do not push the branch.'),
-            said('Yes.'),
-        ], [('delivery_status', {})], 'natural')
+            said('Affirmative.'),
+        ], [('list_sessions', {'heard': 'List.'})], 'natural')
         self.assertIn('exactly as written', prompts[2])
         self.assertIn('I have not changed it. To session 2, Test two: Run the tests. Shall I send it as it is?', prompts[2])
         self.assertIn('To session 2, Test two: Run the tests. Do not push the branch. Shall I send it?', prompts[3])
@@ -569,7 +571,12 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 if message['type'] == 'response.create':
                     response = message['response']
                     if response.get('conversation') == 'none':
-                        check(response['input'] == [{'type': 'item_reference', 'id': f'turn{turn}'}])
+                        # Only the natural profile sees the call. Its second listen never does.
+                        item = [{'type': 'item_reference', 'id': f'turn{turn}'}]
+                        check(response['input'][-1:] == item)
+                        check(response['input'] == item or mode == 'natural' and 'turn' in response['metadata'])
+                        # An agent's words come from the look around, never as something the phone said.
+                        check(not any(self.fixture.reply in json.dumps(part) for part in response['input'] if part['type'] == 'message'))
                         name, arguments = requests[turn - 1][:2]
                         if 'quote' in response['metadata']:
                             check(mode in ('direct', 'natural') and response['metadata']['quote'] == f'turn{turn}')

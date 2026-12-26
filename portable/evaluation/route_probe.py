@@ -37,8 +37,18 @@ async def worker():
                                           'audio': base64.b64encode(audio).decode()}))
                 await ws.send(json.dumps({'type': 'input_audio_buffer.commit'}))
                 item = (await until('input_audio_buffer.committed'))['item_id']
+                words = None
+                if case.get('second'):
+                    # The live phone asks both at once. In turn is enough here.
+                    request = copy.deepcopy(job['second'])
+                    request['response']['input'][0]['id'] = item
+                    held = meter.ask(WORST)
+                    await ws.send(json.dumps(request))
+                    response = (await until('response.done'))['response']
+                    meter.settle(held, response.get('usage'), len(audio) / 8000)
+                    words = [p.get('arguments') for p in response['output'] if p['type'] == 'function_call']
                 request = copy.deepcopy(job['routes'][case['route']])
-                request['response']['input'][0]['id'] = item
+                request['response']['input'][-1]['id'] = item
                 request['response']['metadata'] = {'turn': item}
                 held = meter.ask(WORST)
                 start = time.monotonic()
@@ -51,7 +61,7 @@ async def worker():
                     raise RuntimeError('response ' + response['status'] + ' ' + str(
                         ((response.get('status_details') or {}).get('error') or {}).get('code')))
                 calls = [p for p in response['output'] if p['type'] != 'reasoning']
-                print(json.dumps(dict(id=case['id'], voice=case['voice'], ms=round(1000 * (time.monotonic() - start)),
+                print(json.dumps(dict(id=case['id'], voice=case['voice'], second=words, ms=round(1000 * (time.monotonic() - start)),
                     status=response['status'], tokens=[usage.get('input_tokens'), usage.get('output_tokens')],
                     detail=usage.get('input_token_details'),
                     calls=[[c.get('name'), c.get('arguments')] for c in calls])), flush=True)
