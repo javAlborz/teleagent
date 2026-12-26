@@ -485,8 +485,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         ], [yes, ask('selected', 'Stop.'), yes, ('read_reply', {'heard': 'Read it.', 'session': '2', 'which': 'last'}),
             ('list_sessions', {'heard': 'List.'})], 'natural')
         self.assertIn('exactly as written', prompts[1])
-        self.assertIn('To session 2, Test two: Review it. Do not deploy. Shall I send it? Affirmative or negative?', prompts[1])
-        self.assertIn('To session 1, Test one: Review it. Do not deploy. Shall I send it? Affirmative or negative?', prompts[2])
+        self.assertIn('To session 2, Test two: Review it. Do not deploy. Shall I send it?', prompts[1])
+        self.assertIn('To session 1, Test one: Review it. Do not deploy. Shall I send it?', prompts[2])
         self.assertIn('Sent to Test one. I will read', prompts[3])
         self.assertIn('To session 1, Test one: Run the tests.', prompts[4])
         self.assertIn('I dropped the waiting draft.', prompts[5])

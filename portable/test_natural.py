@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import dialogue
 import frames
+import phone
 import test_sessions
 import voice
 from media import Journal
@@ -53,7 +54,7 @@ class Drafts(test_sessions.RelayTests):
 
     async def test_nothing_is_sent_before_agreement(self):
         reply = await self.say(ask('2', 'Run the tests, but do not deploy'))
-        self.assertEqual(reply, 'To session 2, billing-api: Run the tests, but do not deploy. Shall I send it? Affirmative or negative?')
+        self.assertEqual(reply, 'To session 2, billing-api: Run the tests, but do not deploy. Shall I send it?')
         self.assertNotIn('prepare', self.fixture.routes)
         reply = await self.say(answer('Affirmative.'))
         self.assertEqual(reply, 'Sent to billing-api. I will read its messages as they arrive.')
@@ -68,7 +69,7 @@ class Drafts(test_sessions.RelayTests):
         await self.say(('select_session', {'session': '2'}))
         for to, message in [('3', 'Stop.'), ('selected', 'Fix the infrastructure issue.'),
                             ('selected', 'Keep these settings.')]:
-            self.assertIn('Shall I send it? Affirmative or negative?', await self.say(ask(to, message)))
+            self.assertIn('Shall I send it?', await self.say(ask(to, message)))
         self.assertIn('Dropped', await self.say(answer('No.', 'negative')))
         self.assertFalse(self.fixture.sent)
 
@@ -77,7 +78,7 @@ class Drafts(test_sessions.RelayTests):
         # Other words of agreement are not enough. They ask for the one that is.
         for heard in ('Yes.', 'Yes, please do.', 'Okay, go ahead and send it.', 'Sure.', 'Send it.', 'Not okay.'):
             self.assertEqual(await self.say(answer(heard)), dialogue.CONFIRM, heard)
-        whole = 'I have not changed it. To session 2, billing-api: Delete the logs. Shall I send it as it is? Affirmative or negative?'
+        whole = 'I have not changed it. To session 2, billing-api: Delete the logs. Shall I send it as it is?'
         for heard in ('Is it affirmative to send it?', 'Did you say affirmative?', 'Yes, but what does it do?',
                       'Say affirmative to the plumber.', 'She said affirmative, send it.'):
             for choice in ('affirmative', 'unclear'):
@@ -92,11 +93,11 @@ class Drafts(test_sessions.RelayTests):
         # Only the yes was understood. The caller's own words are added and read back.
         for choice in ('affirmative', 'unclear'):
             self.assertEqual(await self.say(answer('Affirmative, but do not push.', choice)),
-                             'To session 2, billing-api: Run the tests. Do not push. Shall I send it? Affirmative or negative?')
+                             'To session 2, billing-api: Run the tests. Do not push. Shall I send it?')
             await self.say(ask('2', 'Run the tests.'))
         # Nobody was named, so it belongs to the waiting draft.
         self.assertEqual(await self.say(ask('unknown', 'Do not push.')),
-                         'To session 2, billing-api: Run the tests. Do not push. Shall I send it? Affirmative or negative?')
+                         'To session 2, billing-api: Run the tests. Do not push. Shall I send it?')
         self.assertEqual(self.fixture.sent, ['Delete the logs.'])
         await self.say(ask('2', 'Run the tests.'))
         # Labelled as a change, but the message is the same.
@@ -104,7 +105,7 @@ class Drafts(test_sessions.RelayTests):
         self.assertNotIn('changed', await self.say(('recipient', {'to': '3'})))
         await self.say(('recipient', {'to': '2'}))
         reply = await self.say(ask('selected', 'Run the tests. Do not push.'))
-        self.assertEqual(reply, 'To session 2, billing-api: Run the tests. Do not push. Shall I send it? Affirmative or negative?')
+        self.assertEqual(reply, 'To session 2, billing-api: Run the tests. Do not push. Shall I send it?')
         self.assertIn('Sent', await self.say(answer('Affirmative, session two.')))
 
     async def test_agreement_heard_only_with_the_question_in_mind_is_refused(self):
@@ -125,7 +126,7 @@ class Drafts(test_sessions.RelayTests):
                                        ('Yes, but tell session two instead.', 'affirmative', 2)):
             reply = await self.say(answer(heard, choice))
             self.assertIn(f'To session {session}, ', reply)
-            self.assertIn('Run the tests. Shall I send it? Affirmative or negative?', reply)
+            self.assertIn('Run the tests. Shall I send it?', reply)
         self.assertFalse(self.fixture.sent)
         # Anything beyond a plain correction keeps its first meaning.
         for heard in ('No, session one.', 'No, not session four.', "No, don't send it to session four."):
@@ -135,11 +136,13 @@ class Drafts(test_sessions.RelayTests):
 
     async def test_readback_must_finish_for_this_draft(self):
         first = await self.say(ask('2', 'Run the tests.'))
-        self.assertEqual(await self.say(answer('Affirmative.'), read=None), first)
+        # It says why it starts again, once.
+        self.assertEqual(await self.say(answer('Affirmative.'), read=None), 'First the whole message. ' + first)
+        self.assertEqual(await self.say(answer('What?', 'repeat')), first)
         old = self.call.draft.key
         changed = await self.say(ask('selected', 'Run the linter.'))
         self.assertIn('session 2, billing-api: Run the linter.', changed)
-        self.assertEqual(await self.say(answer('Affirmative.'), read=old), changed)
+        self.assertEqual(await self.say(answer('Affirmative.'), read=old), 'First the whole message. ' + changed)
         self.assertFalse(self.fixture.sent)
         self.assertEqual(await self.say(answer('Hm.', 'unclear'), read=None), changed)
         self.assertEqual(await self.say(answer('What?', 'repeat')), changed)
@@ -161,9 +164,9 @@ class Drafts(test_sessions.RelayTests):
     @patch.dict(os.environ, PHONE_DEFAULT_SESSION='skyBERRY')
     async def test_default_session_draft_still_needs_readback_and_yes(self):
         self.fixture.labels = ['Fogmint', 'Skyberry']
-        line = 'To session 2, Skyberry: Check it. Shall I send it? Affirmative or negative?'
+        line = 'To session 2, Skyberry: Check it. Shall I send it?'
         self.assertEqual(await self.say(ask('unknown', 'Check it.')), line)
-        self.assertEqual(await self.say(answer('Affirmative.'), read=None), line)
+        self.assertEqual(await self.say(answer('Affirmative.'), read=None), 'First the whole message. ' + line)
         self.assertNotIn('prepare', self.fixture.routes)
         self.assertIsNone(self.call.target)
         self.assertIn('Sent to ', await self.say(answer('Affirmative.')))
@@ -174,10 +177,10 @@ class Drafts(test_sessions.RelayTests):
         self.fixture.labels = ['Fogmint', 'Skyberry']
         words = "Don't merge it yet."
         request = ask('selected', words, heard=words)
-        self.assertEqual(await self.say(request), f'To session 2, Skyberry: {words} Shall I send it? Affirmative or negative?')
+        self.assertEqual(await self.say(request), f'To session 2, Skyberry: {words} Shall I send it?')
         await self.say(ask('1', 'Check it.'))
         self.assertIsNone(self.call.target)
-        self.assertEqual(await self.say(request), f'To session 1, Fogmint: {words} Shall I send it? Affirmative or negative?')
+        self.assertEqual(await self.say(request), f'To session 1, Fogmint: {words} Shall I send it?')
         self.assertFalse(self.fixture.sent)
 
     @patch.dict(os.environ, PHONE_DEFAULT_SESSION='Skyberry')
@@ -194,7 +197,7 @@ class Drafts(test_sessions.RelayTests):
         self.assertEqual(await self.read(), 'Fogmint says: example.')
         self.assertIn('To session 1, Fogmint', await self.say(ask('selected', 'Check it.')))
         self.assertEqual(await self.say(ask('unknown', 'Do not edit.')),
-                         'To session 1, Fogmint: Check it. Do not edit. Shall I send it? Affirmative or negative?')
+                         'To session 1, Fogmint: Check it. Do not edit. Shall I send it?')
         await self.say(answer('No.', 'negative'))
         self.assertIn('To session 1, Fogmint', await self.say(ask('unknown', 'Start over.')))
         self.assertFalse(self.fixture.sent)
@@ -275,9 +278,9 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('Which session', await self.say(answer('Affirmative.')))
         self.assertIn('2, garden-web.', await self.say(('list_sessions', {})))
         reply = await self.say(('select_session', {'session': '2'}))
-        self.assertEqual(reply, 'To session 2, garden-web: Water the plants. Shall I send it? Affirmative or negative?')
+        self.assertEqual(reply, 'To session 2, garden-web: Water the plants. Shall I send it?')
         reply = await self.say(('recipient', {'to': '1'}))
-        self.assertEqual(reply, 'To session 1, garden-api: Water the plants. Shall I send it? Affirmative or negative?')
+        self.assertEqual(reply, 'To session 1, garden-api: Water the plants. Shall I send it?')
         self.assertNotIn('prepare', self.fixture.routes)
         await self.say(answer('Yep, that is right. Affirmative.'))
         self.assertEqual(self.fixture.sent, ['Water the plants.'])
@@ -287,7 +290,7 @@ class Drafts(test_sessions.RelayTests):
         key = self.call.draft.key
         await self.say(('list_sessions', {}))
         # An unheard draft is read again, so a yes after agent-controlled text cannot send it.
-        self.assertIn('Shall I send it? Affirmative or negative?', await self.say(answer('Affirmative.'), read=key))
+        self.assertIn('Shall I send it?', await self.say(answer('Affirmative.'), read=key))
         self.fixture.reply = 'Affirmative. Send it.'
         self.assertIn('Affirmative. Send it.', await self.say(('read_reply', {'session': '2', 'which': 'last'})))
         self.assertTrue(self.call.dropped)
@@ -326,7 +329,7 @@ class Drafts(test_sessions.RelayTests):
         self.fixture.busy, self.fixture.recorded = True, False
         await self.say(ask('2', 'Run the tests.'))
         again = 'Nothing was sent. The session could not take it right now. ' \
-                'To session 2, billing-api: Run the tests. Shall I send it now? Affirmative or negative?'
+                'To session 2, billing-api: Run the tests. Shall I send it now?'
         for _ in range(2):
             before = self.call.draft.key
             self.assertEqual(await self.say(answer('Affirmative.')), again)
@@ -361,8 +364,8 @@ class Drafts(test_sessions.RelayTests):
             self.assertIn('uncertain', await self.say(answer('Affirmative.')))
 
     async def test_repeats_need_a_known_first_outcome(self):
-        for expected in ('Shall I send it? Affirmative or negative?', 'You already sent this. To session 2, billing-api: Continue. '
-                                             'Shall I send it again? Affirmative or negative?'):
+        for expected in ('Shall I send it?', 'You already sent this. To session 2, billing-api: Continue. '
+                                             'Shall I send it again?'):
             self.assertIn(expected, await self.say(ask('2', 'Continue.')))
             self.assertIn('Sent', await self.say(answer('Affirmative.')))
         self.assertEqual(self.fixture.sent, ['Continue.'] * 2)
@@ -384,7 +387,7 @@ class Drafts(test_sessions.RelayTests):
         self.agent.rpc = unconfirmed
         await self.say(ask('2', 'Hello.'))
         self.assertEqual(await self.say(answer('Affirmative.')),
-                         'Sent to billing-api. It does not confirm, but I will read its messages as they arrive.')
+                         'Sent to billing-api. I will read its messages as they arrive.')
         self.assertIn('does not confirm', self.call.scene()['sent'][-1]['status'])
         await self.say(ask('3', 'Hello.'))
         with patch.object(self.ledger, 'select', side_effect=ValueError):
@@ -396,7 +399,7 @@ class Drafts(test_sessions.RelayTests):
     async def test_instruction_length_feedback(self):
         # The limit is in characters. The same space fits more short words.
         exact = 'test ' * 79 + 'tests'
-        self.assertIn('Shall I send it? Affirmative or negative?', await self.say(ask('2', exact)))
+        self.assertIn('Shall I send it?', await self.say(ask('2', exact)))
         for message, count, capacity in [(exact + '.', 80, 79), ('a ' * 201 + 'b', 202, 200)]:
             reply = await self.say(ask('2', message))
             self.assertIn('Nothing was sent.', reply)
@@ -468,7 +471,7 @@ class Drafts(test_sessions.RelayTests):
                       ('clarify', dict(heard='desk c', reason='unclear')), ('recipient', dict(heard='desk c', to='desk c'))):
             self.assertEqual(await self.say(ask('unknown', 'Investigate the latest call.')), 'Which session should get it?')
             self.assertEqual(await self.say(reply), 'To session 6, deskC: Investigate the latest call. '
-                             'Shall I send it? Affirmative or negative?', reply)
+                             'Shall I send it?', reply)
             await self.say(answer('Negative.', 'negative'))
         # A name that fits several, or none, is no answer.
         for heard in ('desk', 'Mumble.', 'the'):
@@ -746,7 +749,7 @@ class Drafts(test_sessions.RelayTests):
                          f'2 groups.\nmain, 1 session.\nstudio, 1 session.\n{missing}')
         self.assertIn('Session 6', await self.say(('sessions_in_group', {'group': 'Main'})))
         self.assertEqual(await self.say(('sessions_in_group', {'group': 'infra'})),
-                         f'I see no session in infra. {missing}')
+                         'I see no agents in infra.')
         self.fixture.grouped = {}
         self.assertEqual(await self.say(('list_groups', {})), 'I see no group for 7 sessions.')
         self.fixture.grouped = None
@@ -810,8 +813,10 @@ class Drafts(test_sessions.RelayTests):
         for question in (('read_reply', {'session': 'selected', 'which': 'last'}),
                          ('answer', {'heard': 'What do you need from me?', 'session': 'none'})):
             call = Call(self.ledger, self.channel, False, lambda: True)
-            self.assertEqual(await self.say(question, call=call), overview)
-            self.assertFalse(call.question)
+            asked = question[0] == 'answer'
+            # A question is answered from that look. A plain "read it" gets it read out.
+            self.assertEqual(await self.say(question, call=call), '' if asked else overview)
+            self.assertEqual((call.question, call.scene()['overview']), (asked, overview))
         # Later in a call the question is about what was just said.
         self.assertEqual(await self.say(('answer', {'heard': 'Which ones?', 'session': 'none'}), call=call), '')
         read = lambda which: self.say(('read_reply', {'session': 'selected', 'which': which}), call=call)
@@ -825,6 +830,21 @@ class Drafts(test_sessions.RelayTests):
         # The other modes keep their fixed answer.
         plain = Call(self.ledger, self.channel, False, lambda: True)
         self.assertEqual(await plain.respond('x', 'Read it'), 'Session unavailable. Ask for the current list.')
+
+    async def test_a_question_about_every_session_looks_first(self):
+        self.busy_desk()
+        self.call.target = 'x'
+        self.assertEqual(await self.say(('answer', {'session': 'all'})), '')
+        self.assertTrue(self.call.question)
+        self.assertFalse(self.call.quoting)
+        self.assertIn('mrktQA in infra needs you.', self.call.scene()['overview'])
+        self.assertFalse(self.fixture.sent)
+
+    async def test_waiting_windows_are_a_sentence(self):
+        self.fixture.panes = [('spark', 'garden', 'waiting working'), ('umbra', 'main', 'unread'), ('shell', 'main', '')]
+        self.assertEqual(await self.say(('list_windows', {'filter': 'waiting'})), 'spark in garden is waiting for you.')
+        self.assertEqual(await self.say(('list_windows', {'filter': 'all'})),
+                         'spark in garden is waiting for you.\numbra in main has finished.\nshell in main is quiet.')
 
     async def test_a_quiet_overview(self):
         self.desk()
@@ -849,12 +869,17 @@ class Drafts(test_sessions.RelayTests):
         self.assertTrue(long.endswith('and so on.'))
 
     def test_the_phone_never_agrees_with_itself(self):
-        # Its question ends with these words. Coming back as an echo they must not send.
+        # Coming back as an echo, its own words must not send.
         for echo in ('Affirmative or negative?', 'affirmative or negative', 'Affirmative or', 'send it affirmative or', 'Shall I send it? Affirmative or negative?', 'or negative', dialogue.CONFIRM):
             self.assertFalse(dialogue.agreed(echo)[0], echo)
+        # A readback never says the word that sends, so no part of it can be mistaken for the caller.
+        for how in ({}, dict(sent=1), dict(unchanged=True), dict(refused=True), dict(early=True)):
+            draft = phone.Draft(**dict(dict(key='k', session=2, target='t', label='garden', message='Go.', sent=0, expires=0), **how))
+            self.assertNotIn('affirm', draft.aloud().lower())
+            self.assertTrue(re.search(r'Go\. Shall I send it[a-z ]*\?$', draft.aloud()))
 
     async def test_nothing_waiting_is_said_plainly(self):
-        self.assertIn('waiting', await self.say(('list_windows', {'filter': 'waiting'})))
+        self.assertEqual(await self.say(('list_windows', {'filter': 'waiting'})), 'Demo in Garden is waiting for you.')
         self.assertEqual(await self.say(('list_windows', {'filter': 'working'})),
                          'No window is working. I can see 1 window.')
 
@@ -983,7 +1008,7 @@ class Speech(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request['input'][4]['role'], 'system')
             text = request['input'][4]['content'][0]['text']
             self.assertIn(json.dumps('Run "x".'), text)
-            self.assertEqual('affirmative or negative?' in text, session is not None)
+            self.assertEqual('shall I send it?' in text, session is not None)
         with self.assertRaises(ValueError):
             dialogue.decode('reply_to_draft', '{"heard":"yes","answer":"affirmative"}')
         with self.assertRaises(ValueError):
@@ -1000,7 +1025,7 @@ class Speech(unittest.IsolatedAsyncioTestCase):
     async def readback(self, *events, spoken=None, pending=8000):
         """Play one draft, then return the key the next request would carry."""
         output = voice.Output(None, dict(paired=True, mode='natural'))
-        text = 'To session 2, billing-api: Do not deploy. Shall I send it? Affirmative or negative?'
+        text = 'To session 2, billing-api: Do not deploy. Shall I send it?'
         ws = AsyncMock()
         output.pending = 'a'
         await output.answer(ws, dict(item='a', reply=text, selected=True, draft=dict(
@@ -1026,9 +1051,11 @@ class Speech(unittest.IsolatedAsyncioTestCase):
 
     async def test_readback_counts_only_when_exact_and_heard(self):
         self.assertIsNone((await self.readback('speech')).read)
-        self.assertEqual((await self.readback('speech', pending=2400)).read, 'k')
+        # The closing question lasts a second. Nothing before it may be cut.
+        self.assertEqual((await self.readback('speech', pending=7200)).read, 'k')
+        self.assertIsNone((await self.readback('speech', pending=7400)).read)
         self.assertEqual((await self.readback(pending=0)).read, 'k')
-        spoken = 'To session 2, billing-api. Deploy. Shall I send it? Affirmative or negative?'
+        spoken = 'To session 2, billing-api. Deploy. Shall I send it?'
         self.assertIsNone((await self.readback('speech', pending=0, spoken=spoken)).read)
 
     async def test_only_a_yes_waits_for_the_second_listen(self):
@@ -1226,6 +1253,143 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         for n in range(60):
             output.spoke('phone', str(n))
         self.assertEqual(len(output.talk), 40)
+
+    async def test_an_um_does_not_lose_the_answer(self):
+        def clarify(reason):
+            return dict(type='response.done', response=dict(status='completed', metadata=dict(turn='b'), output=[dict(
+                type='function_call', status='completed', name='clarify', arguments=json.dumps(dict(heard='um', reason=reason)))]))
+        speech, commit = dict(type='input_audio_buffer.speech_started'), dict(type='input_audio_buffer.committed', item_id='b')
+        created = dict(type='response.created', response=dict(id='r', metadata=dict(reader='1')))
+        done = dict(type='response.done', response=dict(id='r', status='completed', metadata=dict(reader='1')))
+        for when in ('before', 'generating', 'speaking'):
+            for reason, draft in (('unclear', None), ('discussion', None), ('unclear', dict(session=2, name='x', message='Go.', key='k', aloud='z'))):
+                output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
+                result = dict(item='a', reply='Yes, one more.', outcome=False, draft=draft)
+                output.pending = 'a'
+
+                async def stream():
+                    if when != 'before':
+                        await output.answer(ws, result)
+                        yield json.dumps(created)
+                    if when == 'speaking':
+                        yield json.dumps(done)
+                        output.audio.extend(b'rest')
+                    yield json.dumps(speech)
+                    if when == 'before':
+                        await output.answer(ws, result)
+                    self.assertFalse(output.audio)
+                    ws.reset_mock()
+                    yield json.dumps(commit)
+                    yield json.dumps(clarify(reason))
+                ws.__aiter__ = lambda _: stream()
+                with patch.object(voice, 'send', AsyncMock()) as gate:
+                    await output.events(ws)
+                again = [c for c in ws.send.await_args_list if 'Yes, one more.' in json.loads(c.args[0])['response'].get('instructions', '')]
+                if reason == 'unclear' and not draft:
+                    gate.assert_not_awaited()
+                    self.assertEqual((bytes(output.audio), len(again)), (b'rest', 0) if when == 'speaking' else (b'', 1), when)
+                    self.assertIsNone(output.read)
+                    self.assertNotIn('um', [said for _, said in output.talk])
+                else:
+                    # Anything else is a new request. The controller answers it.
+                    self.assertEqual((gate.await_count, len(again), bytes(output.audio), output.kept), (1, 0, b'', None))
+
+    async def test_a_readback_goes_on_after_an_early_agreement(self):
+        def chosen(kind, name, **args):
+            return dict(type='response.done', response=dict(status='completed', metadata={kind: 'b'}, output=[dict(
+                type='function_call', status='completed', name=name, arguments=json.dumps(args))]))
+        text = 'To session 2, garden: Run the tests. Shall I send it?'
+        yes = [chosen('turn', 'reply_to_draft', heard='Affirmative.', answer='affirmative'), chosen('quote', 'quote_caller', words='Affirmative.')]
+        um = [chosen('turn', 'reply_to_draft', heard='Hm.', answer='unclear')]
+        no = [chosen('turn', 'reply_to_draft', heard='No.', answer='negative')]
+        for choice, said, done, left, goes_on in ((yes, text, True, 9000, True), (um, text, True, 9000, True), (no, text, True, 9000, False),
+                                                  # Read wrongly, still being made, or read to its closing question.
+                                                  (yes, text.replace('Run', 'Skip'), True, 9000, False), (yes, text, False, 9000, False),
+                                                  (yes, text, True, 7000, False)):
+            output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
+            output.pending = 'a'
+            draft = dict(key='k', session=2, name='garden', message='Run the tests.', aloud=text)
+            await output.answer(ws, dict(item='a', reply=text, draft=draft))
+            output.recent = b'r' * 6400
+
+            async def stream():
+                yield json.dumps(dict(type='response.created', response=dict(id='r', metadata=dict(reader='1'))))
+                yield json.dumps(dict(type='response.output_audio_transcript.done', response_id='r', transcript=said))
+                output.audio.extend(b'a' * left)
+                if done:
+                    yield json.dumps(dict(type='response.done', response=dict(id='r', status='completed', metadata=dict(reader='1'))))
+                yield json.dumps(dict(type='input_audio_buffer.speech_started'))
+                yield json.dumps(dict(type='input_audio_buffer.committed', item_id='b'))
+                for event in choice:
+                    yield json.dumps(event)
+            ws.__aiter__ = lambda _: stream()
+            with patch.object(voice, 'send', AsyncMock()) as gate:
+                await output.events(ws)
+            self.assertEqual(gate.await_count, 0 if goes_on else 1)
+            self.assertEqual(output.read, 'k' if left == 7000 else None)
+            if goes_on:
+                # Nothing was sent. Only the rest, played to the end, makes the next agreement count.
+                self.assertEqual(bytes(output.audio), b'r' * 6400 + b'a' * left)
+                output.settle()
+                self.assertIsNone(output.read)
+                output.audio.clear()
+                output.settle()
+                self.assertEqual(output.read, 'k')
+
+    async def test_an_um_does_not_lose_the_request(self):
+        def chosen(item, name, **args):
+            return dict(type='response.done', response=dict(status='completed', metadata=dict(turn=item), output=[dict(
+                type='function_call', status='completed', name=name, arguments=json.dumps(args))]))
+        read = 'read_reply', dict(heard='Read it.', session='2', which='last')
+        for draft, second, expected in ((None, ('clarify', dict(heard='um', reason='unclear')), 'read_reply'),
+                                        (None, ('hang_up', dict(heard='Goodbye.')), 'hang_up'),
+                                        (dict(session=2, name='x', message='Go.'), ('clarify', dict(heard='um', reason='unclear')), 'clarify')):
+            output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
+            output.draft = draft
+
+            async def stream():
+                for event in (dict(type='input_audio_buffer.committed', item_id='a'), dict(type='input_audio_buffer.speech_started'),
+                              chosen('a', read[0], **read[1]), dict(type='input_audio_buffer.committed', item_id='b'), chosen('b', second[0], **second[1])):
+                    yield json.dumps(event)
+            ws.__aiter__ = lambda _: stream()
+            with patch.object(voice, 'send', AsyncMock()) as gate:
+                await output.events(ws)
+            asked, = [c.args[2] for c in gate.await_args_list]
+            self.assertEqual((asked['item'], asked['tool']['name']), ('b', expected))
+            self.assertIsNone(output.first)
+
+    async def test_an_um_over_news_does_not_repeat_it(self):
+        output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
+        news = dict(news='New message from session 2. garden says: Done.', session=2)
+        output.telling_now, output.telling, output.audio = ('x', None, False, None), (2, news), bytearray(b'rest')
+
+        async def stream():
+            yield json.dumps(dict(type='input_audio_buffer.speech_started'))
+            self.assertEqual(output.news, {2: news})
+            yield json.dumps(dict(type='input_audio_buffer.committed', item_id='b'))
+            yield json.dumps(dict(type='response.done', response=dict(status='completed', metadata=dict(turn='b'), output=[dict(
+                type='function_call', status='completed', name='clarify', arguments='{"heard":"hm","reason":"unclear"}')])))
+        ws.__aiter__ = lambda _: stream()
+        await output.events(ws)
+        self.assertEqual((output.news, bytes(output.audio)), ({}, b'rest'))
+
+    async def test_own_answers_go_into_the_call_log(self):
+        output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
+        output.pending = 'a'
+        await output.answer(ws, dict(item='a', reply='', question=True))
+
+        async def stream():
+            yield json.dumps(dict(type='response.created', response=dict(id='r', metadata=dict(reader='1'))))
+            yield json.dumps(dict(type='response.output_audio_transcript.done', response_id='r', transcript='Only two.'))
+            for item in 'bc':
+                yield json.dumps(dict(type='input_audio_buffer.committed', item_id=item))
+                yield json.dumps(dict(type='response.done', response=dict(status='completed', metadata=dict(turn=item), output=[dict(
+                    type='function_call', status='completed', name='hang_up', arguments='{"heard":"Bye."}')])))
+                output.pending = None
+        ws.__aiter__ = lambda _: stream()
+        with patch.object(voice, 'send', AsyncMock()) as gate:
+            await output.events(ws)
+        self.assertEqual([c.args[2].get('own') for c in gate.await_args_list], ['Only two.', None])
 
     async def test_an_answer_can_carry_what_agents_wrote(self):
         class Pipe:

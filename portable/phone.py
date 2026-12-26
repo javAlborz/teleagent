@@ -35,6 +35,9 @@ def status(state):
             }.get(state, UNCERTAIN)
 
 
+STATES = ('waiting', 'is waiting for you'), ('working', 'is working'), ('unread', 'has finished'), ('idle', 'is quiet')
+
+
 def number(token):
     token = token.lower()
     return int(token) if token.isdigit() else WORDS.index(token)
@@ -57,6 +60,7 @@ class Draft(NamedTuple):
     expires: float
     unchanged: bool = False
     refused: bool = False
+    early: bool = False
 
     def plus(self, words):
         return self.message + ('' if self.message[-1] in '.?!' else '.') + ' ' + words
@@ -69,8 +73,11 @@ class Draft(NamedTuple):
         note = ('I have not changed it. ', ' as it is') if self.unchanged else ('', '')
         if self.refused:
             note = (REFUSED + ' ', ' now')
+        if self.early and not note[0]:
+            note = ('First the whole message. ', '')
+        # Never end with the word that sends. A loudspeaker could return it to the phone.
         return (f'{note[0]}{again[0]}To session {self.session}, {self.label}: {self.message}{end} '
-                f'Shall I send it{again[1]}{note[1]}? Affirmative or negative?')
+                f'Shall I send it{again[1]}{note[1]}?')
 
 
 def flat(text):
@@ -539,7 +546,8 @@ class Call:
             lines.append(f'I can see but not reach {listed(lost)}.')
         check(self.live())
         if quoted:
-            self.review, self.quoting = '\n'.join(lines)[:4000], '[the overview]'
+            self.quoting = '[the overview]'
+        self.review = '\n'.join(lines)[:4000]
         return self.present(lines, size=12)
 
     async def propose(self, to, message, previous):
@@ -631,12 +639,12 @@ class Call:
         if action == 'cancel':
             return 'Dropped. Nothing was sent.' if draft else 'Nothing is waiting.', None
         if action in ('confirm', 'repeat', 'clarify') and draft:
-            self.draft = draft._replace(expires=time.monotonic() + 90)
+            self.draft = draft._replace(expires=time.monotonic() + 90, early=False)
             if action == 'clarify' and arg == 'two_agents':
                 return REASONS[arg], None
             if action == 'clarify':
                 heard = draft.session and read == draft.key
-                return (CONFIRM if heard else draft.aloud()), None
+                return (CONFIRM if heard else self.draft.aloud()), None
             yes = action == 'confirm' and approves(arg, draft.session)
             if action == 'confirm' and draft.session and not yes and read == draft.key:
                 return CONFIRM, None
@@ -646,7 +654,8 @@ class Call:
                 return 'I did not clearly hear affirmative. ' + CONFIRM, None
             # Agreement counts only for the draft that was read out completely and exactly.
             if not yes or draft.session is None or read != draft.key:
-                return draft.aloud(), None
+                self.draft = self.draft._replace(early=yes)
+                return self.draft.aloud(), None
             self.draft = None
             return None, draft
         if action in ('confirm', 'repeat'):
@@ -765,17 +774,25 @@ class Call:
                     filters.add('working')
                 check(self.live())
                 rows = [w for w in result['windows'] if not filters or filters.intersection(w['states'])]
-                names = self.preferences.current.windows(rows)
+                names = ([f"{w['label']}{' in ' + w['groups'][0] if w['groups'] else ''} "
+                          + next((text for state, text in STATES if state in w['states']), 'has an unknown state') + '.' for w in rows]
+                         if whole else self.preferences.current.windows(rows))
                 if natural and not names and filters:
                     return (f"No window is {' or '.join(sorted(filters))}. "
                             f"I can see {several(len(result['windows']), 'window')}.")
                 return self.present(names or ['No matching windows.'], size=whole)
             if natural and slot is None and self.target is None and not os.getenv('PHONE_DEFAULT_SESSION'):
                 # "What do you need from me" at the start of a call, or "what is the result" about no session.
-                if action == 'read' and arg == 'last' or action == 'answer' and not self.answered:
+                if action == 'read' and arg == 'last':
                     action, arg = 'overview', 'all'
                 elif action == 'read' and arg != 'rest':
                     return 'Which session should I read?'
+            # At the start of a call nothing is known yet, so any question needs that look.
+            if action == 'answer' and (slot == 'all' or slot is None and self.target is None and not self.answered):
+                # A question about every session. Look first, then answer it in the phone's own words.
+                await self.overview(item, None)
+                self.quoting, self.question = None, True
+                return ''
             if action == 'overview':
                 everything = flat(arg) in ('all', 'everything', 'everyone', 'allsessions', 'allgroups')
                 reply = await self.overview(item, None if everything else arg)
@@ -880,7 +897,7 @@ class Call:
                 if natural and not lines and action == 'search':
                     return f'I found no session called {arg}. Say list sessions to hear the names.'
                 if natural and not lines and action == 'group':
-                    return f'I see no session in {arg}. {ungrouped(rows)}'.strip()
+                    return f'I see no agents in {arg}.'
                 if whole and action == 'list' and lines:
                     lines.insert(0, several(len(lines), 'session') + '.')
                 return self.present(lines or ['No matching sessions.' if action != 'list'
@@ -987,8 +1004,7 @@ class Call:
                 return ('Clipped reply. ' if reply['clipped'] else 'Reply. ') + reply['text']
             if action == 'send' and natural:
                 self.follow(slot, row, sent=True)
-                sure = '' if state == 'accepted' else 'It does not confirm, but '
-                return f"Sent to {row['label']}. {sure}I will read its messages as they arrive."
+                return f"Sent to {row['label']}. I will read its messages as they arrive."
             if action == 'send':
                 return receipt(state)
             return 'Selected ' + row['label']

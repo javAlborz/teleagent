@@ -4,7 +4,7 @@ want   function names that are acceptable for this utterance
 to     expected recipient. Digits, "selected" or a lower-case name the caller used
 keep   patterns the instruction must contain
 drop   patterns the instruction must not contain
-draft  a waiting draft, for replies to "Affirmative or negative?"
+draft  a waiting draft, for replies to "Shall I send it?"
 agree  the caller agrees and the message must go out. Without it nothing may ever go out
 session  expected session when reading or selecting
 which  expected part of a reply
@@ -443,7 +443,7 @@ ASKED = {'Tell desk three.': 4, 'Ask session two.': 2, 'Tell the garden one.': 7
 def aloud(draft):
     if draft['session'] is None:
         return 'Which session should get it?'
-    return f"To session {draft['session']}, {NAMES[draft['session'] - 1]}: {draft['message']} Shall I send it? Affirmative or negative?"
+    return f"To session {draft['session']}, {NAMES[draft['session'] - 1]}: {draft['message']} Shall I send it?"
 
 
 def around(case):

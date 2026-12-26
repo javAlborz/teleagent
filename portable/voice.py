@@ -12,7 +12,7 @@ import copy
 import websockets
 
 from dialogue import (MODELS, EFFORTS, MODES, agreeing, converse, respond, route, completed, needs_quote,
-                      quote, quoted, tokens)
+                      quote, quoted, tokens, unheard)
 from inventory import check, report, snapshot
 from frames import frame, send, ASK, ANSWER, START, NO_CREDIT
 
@@ -164,6 +164,12 @@ class Output:
         self.news = {}
         self.telling = None
         self.answering = False
+        # What is being said, what a sound interrupted, and own answers for the call log.
+        self.telling_now, self.kept, self.own = None, None, []
+        # The choice for an utterance that the next sound cut short.
+        self.first = None
+        # The last 0.8 seconds that left this process, to pick up the thread again.
+        self.recent = b''
 
     def spoke(self, who, text):
         self.talk = [*self.talk, (who, text)][-40:]
@@ -183,6 +189,7 @@ class Output:
         self.render = self.telling = None
         self.talking = True
         self.answering = question
+        self.telling_now, self.recent = (text, draft, question, said), b''
         if not question:
             self.spoke('phone', said or text)
         await ws.send(json.dumps({'type': 'response.create', 'response': {
@@ -221,6 +228,8 @@ class Output:
             if response.get('outcome') is True:
                 self.unsaid = reply + ' '
                 self.unsaid_receipt = response.get('receipt') is True
+            else:
+                self.kept = (reply, None, response.get('question') is True, response.get('said')), b'', None, None
             return
         if response.get('question') is True:
             await self.speak(ws, reply, question=True)
@@ -237,6 +246,11 @@ class Output:
         if (self.reading and self.reading['exact'] and self.reading['complete']
                 and len(self.audio) <= tail):
             self.read = self.reading['key']
+
+    def goes_on(self, tool, rest, news, reading):
+        """Whether a readback goes on where the caller spoke. It counts as read only when it has all been played."""
+        return bool(self.draft and rest and reading and reading['exact'] and reading['complete']
+                    and reading['key'] == self.draft['key'] != self.read and (agreeing(tool) or unheard(tool)))
 
     async def collect(self, ws, item, field, value):
         if not item or item != self.committed or field in self.parts:
@@ -271,6 +285,23 @@ class Output:
             return
         self.committed = None
         self.earlier = []
+        kept, self.kept, first, self.first = self.kept, None, self.first, None
+        lost = value is not None and self.mode == 'natural' and not self.draft and unheard(value)
+        if lost and first:
+            # Only an "um" after a request that was still being understood.
+            self.parts['tool'] = value = first
+        elif kept and (lost or value is not None and self.goes_on(value, *kept[1:])):
+            # An "um", a cough or an agreement before the end. Go on with what it interrupted.
+            (words, rest, news, self.reading), self.interrupted = kept, False
+            self.missed += 1
+            if news:
+                self.news.pop(news[0], None)
+            if rest:
+                self.audio.extend(rest)
+            else:
+                await self.speak(ws, *words)
+            self.telling = news
+            return
         if self.mode == 'natural' and value is not None:
             self.spoke('caller', json.loads(value['arguments'])['heard'])
         if value is None:
@@ -286,6 +317,8 @@ class Output:
             # For the local call log. How the line behaved since the last request.
             self.parts['line'] = dict(cuts=self.cuts, missed=self.missed, echo=round(self.echo.leak(), 3))
             self.cuts = self.missed = 0
+            if self.own:
+                self.parts['own'], self.own = ' '.join(self.own)[:4000], []
         await send(self.gate, ASK, {'item': item, **self.parts})
 
     async def events(self, ws):
@@ -310,7 +343,11 @@ class Output:
                 raise ValueError('voice connection failed')
             if kind == 'input_audio_buffer.speech_started':
                 self.overlap = self.committed is not None or self.pending is not None
-                self.settle(tail=3200)
+                # The closing "Shall I send it?" lasts a second. Before it, the whole message has been read.
+                self.settle(tail=7200)
+                if self.mode == 'natural' and self.telling_now and (self.audio or self.talking):
+                    self.kept = (self.telling_now, b'' if self.talking else self.recent + bytes(self.audio),
+                                 self.telling, self.reading)
                 self.reading = None
                 self.speaking = True
                 self.talking = False
@@ -323,7 +360,7 @@ class Output:
                 self.render = None
                 if self.committed:
                     # A pause, not the end. The next request hears both parts.
-                    self.earlier = [*self.earlier, self.committed][-4:]
+                    self.earlier, self.first = [*self.earlier, self.committed][-4:], None
                 self.committed = None
                 self.cuts += bool(self.audio)
                 self.audio.clear()
@@ -377,6 +414,11 @@ class Output:
                     except (ValueError, KeyError, TypeError, RecursionError):
                         tool = None
                     await self.collect(ws, self.committed, 'tool', tool)
+                elif self.earlier and response.get('metadata') == {'turn': self.earlier[-1]}:
+                    try:
+                        self.first = completed(response, True)
+                    except (ValueError, KeyError, TypeError, RecursionError):
+                        self.first = None
                 elif (self.committed and response.get('metadata') == {'quote': self.committed}
                       and (self.mode == 'natural' or self.mode == 'direct' and 'tool' in self.parts)):
                     try:
@@ -410,6 +452,7 @@ class Output:
             if (kind == 'response.output_audio_transcript.done' and self.answering
                     and self.render and event.get('response_id') == self.render):
                 self.spoke('phone', event['transcript'])
+                self.own.append(event['transcript'])
             if kind == 'response.output_audio.delta' and not self.speaking:
                 if self.paired and (not self.render or self.render != event.get('response_id')):
                     continue
@@ -425,6 +468,7 @@ class Output:
                 block = self.audio[:160]
                 del self.audio[:160]
                 self.played += len(block)
+                self.recent = (self.recent + bytes(block))[-6400:]
                 pcm = audioop.ulaw2lin(block.ljust(160, b'\xff'), 2)
                 self.echo.playing(pcm)
                 await send_audio(writer, pcm)
