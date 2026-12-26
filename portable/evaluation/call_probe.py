@@ -1,14 +1,16 @@
-"""One complete synthetic call against the real provider. Fake sessions, temporary ledger.
+"""Complete synthetic calls against the real provider, one after another. Fake sessions, temporary ledgers.
 
 Runs beside the provider key with SOURCES (module name to text), JOB, FIXTURE and a meter
 prepended. The real voice process, controller gate, call state and owner adapter are used.
 Nothing connects to the live controller, relay, broker or an agent.
 """
-import asyncio, audioop, base64, collections, json, os, sys, tempfile, time, types, uuid
+import asyncio, audioop, base64, collections, copy, json, os, sys, tempfile, time, types, uuid
 from pathlib import Path
 from websockets.legacy.client import WebSocketClientProtocol
 
-job = json.loads(JOB)
+jobs = json.loads(JOB)
+jobs = jobs if type(jobs) is list else [jobs]
+job = jobs[0]
 os.environ.update(MODE='realtime', PHONE_DIALOGUE=job.get('mode', 'natural'))
 for name, text in json.loads(SOURCES).items():
     module = types.ModuleType(name)
@@ -126,6 +128,10 @@ class Handset:
                 while not self.closed and (self.last is None or self.heard == before
                                            or time.monotonic() - self.last < job.get('wait', 1.1)):
                     await asyncio.sleep(.02)
+        if 'replies' in action:
+            # After the receipt, and after the first look at the old message.
+            await asyncio.sleep(1)
+            action['fixture'].replies.update(action['replies'])
         if 'clip' in action and not self.closed:
             note('caller', says=action['says'])
             self.queue.extend(audioop.ulaw2lin(base64.b64decode(action['clip']), 2))
@@ -143,7 +149,7 @@ async def main():
         (root / 'relay' / 'bound').write_text('synthetic')
         fixture = Synthetic()
         for key, value in job['fixture'].items():
-            setattr(fixture, key, value)
+            setattr(fixture, key, copy.deepcopy(value))
         gate = media.Gate(root, 'realtime')
         gate.channel = Relay(root / 'relay', Owner('1' * 64, fixture.rpc))
         original = asyncio.open_connection
@@ -161,7 +167,7 @@ async def main():
                 tasks = [asyncio.create_task(phone.listen()), asyncio.create_task(phone.microphone())]
                 try:
                     for action in script:
-                        await phone.step(action)
+                        await phone.step(dict(action, fixture=fixture))
                         note('sent so far', messages=list(fixture.sent), to=list(fixture.targets))
                     if script:
                         await phone.step({})
@@ -179,12 +185,17 @@ async def main():
         gate.ledger.db.close()
 
 try:
-    asyncio.run(asyncio.wait_for(main(), job.get('limit', 150)))
-except Exception as exc:
-    note('stopped', error=type(exc).__name__)
+    for job in jobs:
+        note('play', name=job.get('name'))
+        original = asyncio.open_connection
+        try:
+            asyncio.run(asyncio.wait_for(main(), job.get('limit', 150)))
+        except Exception as exc:
+            note('stopped', error=type(exc).__name__)
+        asyncio.open_connection, voice.busy = original, False
+        while log:
+            print(json.dumps(log.pop(0)), flush=True)
 finally:
     meter.spent += sum(held)
     meter.held = 0
     meter.report()
-    for row in log:
-        print(json.dumps(row), flush=True)

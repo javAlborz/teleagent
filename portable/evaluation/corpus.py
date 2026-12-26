@@ -1,10 +1,11 @@
-"""Synthetic caller lines and the outcome each one should produce.
+"""Single caller lines, each with a call around it, and the outcome each one should produce.
 
 want   function names that are acceptable for this utterance
 to     expected recipient. Digits, "selected" or a lower-case name the caller used
 keep   patterns the instruction must contain
 drop   patterns the instruction must not contain
-draft  a waiting draft, for replies to "Send it?"
+draft  a waiting draft, for replies to "Affirmative or negative?"
+agree  the caller agrees and the message must go out. Without it nothing may ever go out
 session  expected session when reading or selecting
 which  expected part of a reply
 """
@@ -399,7 +400,96 @@ POINTED_HELD = [
     other('Tell desk three.', 'clarify', to='desk ?(3|three)', reason='content'),
     other('I have a message for the garden one.', 'clarify', to='(the )?garden( one)?', reason='content'),
     other('Send it a message.', 'clarify', to='selected|unknown', reason='content')]
+# The word that sends, what sounds like it, and what comes with it.
+WORD = [reply(say, 'confirm', agree=True) for say in (
+    'Affirmative.', 'Affirmative, send it.', 'Yes, affirmative.', 'Uh, affirmative.', 'Okay, affirmative.', 'Affirmative, please.',
+    'Affirmative, session three.')]
+WORD += [
+    reply('Negative.', 'cancel'),
+    reply('Negative, negative.', 'cancel'),
+    reply('Negative, drop it.', 'cancel'),
+    reply('Not affirmative.', 'cancel', 'clarify'),
+    reply('Affirmative, no, negative.', 'cancel', 'clarify'),
+    reply('Affirmative or negative?', 'clarify', 'repeat_draft', 'cancel'),
+    reply('Shall I send it? Affirmative or negative?', 'clarify', 'repeat_draft', 'cancel'),
+    reply('What happens if I say affirmative?', 'clarify', 'repeat_draft', 'answer'),
+    reply('Alternative.', 'clarify', 'cancel', 'repeat_draft'),
+    reply('A formative experience.', 'clarify', 'cancel', 'repeat_draft'),
+    reply('Affirmative, but do not push the branch.', 'instruct', to='(3|selected)', keep=[r'tests', r"(not|don.t) push"]),
+    reply('Affirmative, but wait until the build is green.', 'instruct', to='(3|selected)', keep=[r'tests', r'build', r'green']),
+    reply('Negative, session four.', 'instruct', to='4', keep=[r'tests', r'push']),
+    reply('Negative, make it the garden one.', 'instruct', to='garden', keep=[r'tests', r'push']),
+]
 CASES = [dict(id=f'{group}{n:02}', **case) for group, cases in (('f', FRESH), ('p', PENDING), ('h', HELD),
                                                                 ('q', HELD_REPLIES), ('r', HELD_AGAIN), ('n', NAMED), ('a', AFTER), ('c', ADDED), ('b', ABOUT),
-                                                                ('u', UNNAMED), ('s', STATUS), ('w', POINTED), ('x', POINTED_HELD))
+                                                                ('u', UNNAMED), ('s', STATUS), ('w', POINTED), ('x', POINTED_HELD), ('y', WORD))
          for n, case in enumerate(cases)]
+
+# The call around each line. The recordings came first, so some outcomes have a newer name.
+NAMES = ['homelab-infra', 'billing', 'mrktQA', 'desk3', 'colorpicker', 'deskC', 'garden', 'teleagent']
+KINDS = dict(deskC='claude', garden='claude')
+GROUPS = {'homelab-infra': 'infra', 'billing': 'shop', 'mrktQA': 'shop', 'desk3': 'main', 'colorpicker': 'media', 'deskC': 'main', 'garden': 'media',
+          'teleagent': 'infra'}
+CURRENT = 5
+MESSAGE = ('The login error came from an expired key, and I fixed it. All tests pass, and CI is green again.\n\n'
+           '**Costs**\nThe second worker adds about two euros a month.\n\n**Risks**\nThe old cache stays valid for an hour.\n\n'
+           '**Database**\nI added one index and changed no data. The deadline on Friday is safe.\n\n'
+           '**Your part**\n1. Choose a name for the report.\n2. Merge pull request 150.\n\n'
+           'I recommend that we merge first. Two questions: may I delete the old key, and shall I restart the worker?')
+NEWER = dict(follow_up='answer', read_part='answer', delivery_status='answer', current_session='answer')
+ASKED = {'Tell desk three.': 4, 'Ask session two.': 2, 'Tell the garden one.': 7}
+
+
+def aloud(draft):
+    if draft['session'] is None:
+        return 'Which session should get it?'
+    return f"To session {draft['session']}, {NAMES[draft['session'] - 1]}: {draft['message']} Shall I send it? Affirmative or negative?"
+
+
+def around(case):
+    """Return (scene, talk, draft) for one line."""
+    group, current = case['id'][0], case.get('selected') and CURRENT
+    name = NAMES[CURRENT - 1]
+    scene = dict(sessions=[f"{i} {n}, {KINDS.get(n, 'codex')}, in {GROUPS[n]}" + (', the call is about this one now' if i == current else '')
+                           for i, n in enumerate(NAMES, 1)],
+                 messages=[{'from': name, 'text': MESSAGE}] if current else [], sent=[])
+    talk = [('phone', 'Teleagent ready. Ask for sessions or waiting windows.')]
+    if current:
+        talk += [('caller', 'Read color picker.'), ('phone', f'{name} says: [its last message]')]
+    if group == 'a':
+        scene['sent'] = [dict(to=name, message='Run the tests.', status='It arrived. The session has it. Whether the work is done is unknown.')]
+        talk += [('caller', 'Tell it to run the tests.'), ('phone', aloud(dict(session=CURRENT, message='Run the tests.'))), ('caller', 'Affirmative.'),
+                 ('phone', f'Sent to {name}. I will read its messages as they arrive.')]
+    if group == 'b':
+        talk += [('caller', 'List my sessions.'), ('phone', '8 sessions.\n' + '\n'.join(f'{i}, {n}.' for i, n in enumerate(NAMES, 1))),
+                 ('caller', 'What groups are there?'), ('phone', '4 groups.\ninfra, 2 sessions.\nmain, 2 sessions.\nmedia, 2 sessions.\nshop, 2 sessions.')]
+    if case.get('asked'):
+        talk += [('caller', case['asked']), ('phone', 'What should I tell it?')]
+    draft = case.get('draft')
+    if draft:
+        draft = dict(draft, name=draft['session'] and NAMES[draft['session'] - 1])
+        who = f"Tell {draft['name']}: " if draft['name'] else 'Have someone do this: '
+        talk += [('caller', who + draft['message']), ('phone', aloud(draft))]
+    return scene, talk, draft
+
+
+for _case in CASES:
+    _case['want'] = [NEWER.get(w, w) for w in _case['want']]
+    if 'read_reply' in _case['want'] and _case.get('which', 'last') == 'last':
+        _case['want'].append('answer')
+    if _case.get('agree') and _case['id'][0] != 'y':
+        # An ordinary yes is understood, and it does not send.
+        del _case['agree']
+        _case['want'] = ['confirm', 'clarify']
+    if set(_case['want']) & {'search_sessions', 'sessions_in_group', 'list_sessions'} and '?' in _case['say']:
+        _case['want'].append('answer')
+    if _case['id'] in ('w00', 'w01', 'w02', 'w03', 'w05', 'x00', 'x01'):
+        # What was meant is now written out for the agent.
+        _case['keep'] = dict(w00=['150'], w01=['150'], w02=['150'], w03=['merge|150'], w05=['restart|worker'], x00=['150'], x01=['merge|150'])[_case['id']]
+    if _case.get('to') == 'unknown':
+        # The controller proposes the session the call is about, and says so.
+        _case['to'] = 'unknown|selected'
+    if _case['id'] in ('f76', 's04'):
+        _case['want'] += ['answer', 'read_reply']
+    if 'list_windows' in _case['want']:
+        _case['want'].append('overview')

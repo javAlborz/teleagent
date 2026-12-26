@@ -171,7 +171,8 @@ class Gate:
                                                    direct=mode == 'direct', words=query.get('quote'),
                                                    turn=query.get('turn'), natural=mode == 'natural',
                                                    read=query.get('read'))
-                    said = f'(agent reply, {len(reply)} characters)' if call.quoting else reply
+                    said = (f'(agent reply, {len(reply)} characters)' if call.quoting else
+                            '(answered from this call)' if call.question else reply)
                     delivery, call.delivery = call.delivery, None
                     sent = 'unknown' if delivery == 'outcome_unknown' else delivery is not None
                     self.journal.write(call, event='request', heard=query.get('tool') or query.get('text'),
@@ -189,18 +190,28 @@ class Gate:
                         if mode == 'natural':
                             draft = call.draft
                             result['outcome'] = call.outcome
-                            result['asked'] = call.asked and call.asked['heard']
-                            # Facts to answer from, not a line to read out.
-                            result['question'] = call.facts is not None
-                            if call.dropped:
+                            result['scene'] = call.scene()
+                            # The voice answers in its own words. There is no line to read out.
+                            result['question'] = call.question
+                            result['said'] = call.quoting
+                            if call.dropped and not call.question:
                                 result['reply'] = 'I dropped the waiting draft. ' + result['reply']
-                            result['draft'] = draft and dict(key=draft.key, session=draft.session,
+                            result['draft'] = draft and dict(key=draft.key, session=draft.session, name=draft.label,
                                                              message=draft.message, aloud=draft.aloud())
                         await send(voice, ANSWER, result)
                 except Exception as error:
                     self.journal.write(call, event='failed', error=type(error).__name__, answered=reply is not None)
                     if call.live():
                         voice.close()
+
+            async def look():
+                try:
+                    async with call.line:
+                        await call.open()
+                    await send(voice, ANSWER, {'scene': call.scene()})
+                except Exception:
+                    # Each request still looks for itself.
+                    return
 
             async def follow():
                 """Read out new messages from the sessions the caller is waiting for."""
@@ -212,11 +223,12 @@ class Gate:
                         try:
                             async with call.line:
                                 news = await call.poll(watch)
+                                said = call.quoting
                         except Exception:
                             continue
                         if news:
                             self.journal.write(call, event='news', answered=f'(agent reply, {len(news)} characters)')
-                            await send(voice, ANSWER, {'news': news, 'session': watch['slot']})
+                            await send(voice, ANSWER, {'news': news, 'session': watch['slot'], 'said': said, 'scene': call.scene()})
 
             async def outgoing():
                 nonlocal ending
@@ -258,7 +270,7 @@ class Gate:
 
             tasks = {asyncio.create_task(incoming()), asyncio.create_task(outgoing())}
             if paired and mode == 'natural':
-                follower.add(asyncio.create_task(follow()))
+                follower.update((asyncio.create_task(look()), asyncio.create_task(follow())))
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             call.closed = True

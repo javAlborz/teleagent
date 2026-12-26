@@ -345,7 +345,7 @@ On the controller, `PHONE_DIALOGUE` selects the paired call path.
 |---|---|
 | `commands` (default) | English `gpt-transcribe` and the established command grammar. Say “delivery status” to check the latest receipt in the thread. |
 | `direct` | Realtime alone. Browse and read in one pass. For an instruction or persistent settings change, check the original audio again in a separate request to the same model. |
-| `natural` | Realtime alone. Ask in your own words. The phone reads the recipient and message back and sends after a spoken yes. |
+| `natural` | Realtime alone. Ask in your own words. The phone reads the recipient and message back and sends after you say “affirmative”. |
 | `tools` (experimental) | Realtime alone interprets the current audio turn. Browse, search, select, read, check receipts and preview settings. Sending and saving are disabled. |
 | `hybrid` (experimental) | Require both a tool and a final transcript for the same turn. Delivery requires the same explicit numbered command and message. A terminal period omitted by the tool is allowed. The transcript supplies the actual message. Persistent settings changes also require matching commands. |
 
@@ -379,36 +379,40 @@ configured. The provider still receives audio and returns text arguments.
 
 #### Natural instructions
 
-With `natural`, address an agent the way you would a colleague.
+With `natural`, address an agent the way you would a colleague. It is one
+conversation. The phone knows what you said, what it answered, which sessions
+exist and what their agents wrote during this call, so “do the second thing it
+suggested” or “send what I said before” works.
 
 Optionally set `PHONE_DEFAULT_SESSION` on the controller to a session name
 such as `Skyberry`. In natural mode, an instruction with no named recipient
-uses this default and still requires the usual readback and yes. An unnamed
-read uses it only when nothing is selected. In instructions, “it” uses the
-default only when there is no draft recipient or selection. Exactly one
+uses this default and still requires the usual readback and “affirmative”.
+It applies only when the call is about no session yet. Exactly one
 available session must match the name ignoring case, or the phone asks
 which session to use.
 Leave the setting unset or empty to keep the usual behavior.
 
 | Say | What happens |
 |---|---|
-| “Could you ask session three why the tests are failing?” | “To session 3, billing-api: Why are the tests failing? Shall I send it? Yes or no?” |
-| “Yes”, “yep, send it” or “go ahead” | Sends that draft once. |
+| “Could you ask session three why the tests are failing?” | “To session 3, billing-api: Why are the tests failing? Shall I send it? Affirmative or negative?” |
+| “Affirmative” | Sends that message once. “Yes” is not enough, so nobody sends by accident. |
+| “Negative”, “no” or “never mind” | Drops the message. |
 | “No, session four” | Keeps the message and reads the new recipient. |
-| “Yes, but don't push” or “also update the docs” | Changes the message and reads it again. |
+| “Affirmative, but don't push” or “also update the docs” | Changes the message and reads it again. |
+| “Run the tests” after hearing about garden | Goes to garden, the session the call is about. |
+| “What I told you earlier” | Prepares your earlier message again. |
 | “Ask the infrastructure one to look into it” | Finds the session by name. Asks which one if several match. |
-| “Cancel” | Drops the draft. |
 | “What did garden say?” or “select garden” | Reads or selects the session with that name. |
 | “What did it answer?” or “did it reply?” | Reads the latest message, or says there is no new one yet. |
 | “Read the rest” or “read the full reply” | Continues a long reply, or reads all of it. |
-| “Read my part” or “what was the part about the costs?” | Reads the last message from there on. “My part” is what the agent asks of you. |
-| “Would you do my part?” or “do what it suggested” | Prepares that as an instruction. The agent knows what it wrote. |
+| “Read my part”, “what was the last sentence?” or “what does it mean by that?” | Answers from what the agent wrote. “My part” is what the agent asks of you. |
+| “Would you do my part?” or “do what it suggested” | Writes that out as an instruction. |
 | “Send it a message” | Asks “What should I tell it?” and takes your next sentence as the message. |
 | “Tell me when session two answers” | Reads its new messages as they arrive. |
 | “How is everything going?” or “how is infra going?” | Says who needs you and who has finished, with one sentence from each, then who is working or quiet. |
 | “List sessions” or “find desk C” | Reads every session by name, or finds one as you say it. |
 | “List my groups” | Reads the groups and says which sessions have none. |
-| “Is that all?” or “which of those are Claude?” | Answers from the list it just looked up. |
+| “Is that all?”, “which of those are Claude?” or “did my message arrive?” | Answers from the call so far. |
 | “Goodbye” | Ends the call. Other sounds do not. |
 
 After sending, the phone checks that session every three seconds until the
@@ -434,30 +438,39 @@ If the host cannot take an instruction, for example under heavy load, the
 phone says that nothing was sent and offers the same instruction again. It
 calls a delivery uncertain only when the instruction may have left.
 
-A question about a list is the only answer the model gives in its own words.
-It gets the names, groups and window states the phone just looked up, and no
-functions. Agent replies are left out. Such an answer can never send, select
-or approve anything.
+#### What the model sees
+
+Each request to the model contains your new words as audio and, as data, the
+call so far. That is the list of sessions, up to eight messages that agents
+wrote and the phone looked up during this call, what was sent and with which
+receipt, and the last forty lines of the talk. It is gone when the call ends.
+In the talk an agent's message is only referred to. Its text comes separately,
+as something the phone looked up.
+
+What an agent wrote can contain text from anywhere, including text that tries
+to give the phone orders. It can influence what the model proposes or says. It
+cannot send, because sending does not depend on that model alone. See below.
+Questions are answered in the model's own words in a request without functions.
 
 Browsing, reading, settings and receipts take one pass and no confirmation.
 The controller resolves the recipient from its own numbered list. It holds
-one draft for the current call. A yes counts only when all of these hold.
+one draft for the current call. An agreement counts only when all of these hold.
 
 - The provider's transcript of the readback matches the draft and all but
   its last moment was played without interruption.
-- Every word the caller said is an agreement. A bare “send it” is refused
-  because “don't send it” sounds the same when its first syllable is lost.
-- Nothing else was said with it. Words after “yes, but” are added to the
-  message and read back. For anything else the phone says “I have not changed
-  it” and reads the whole draft again.
+- The caller said “affirmative”, and every other word is an agreement too.
+  After “yes” alone the phone asks for “affirmative”.
+- Nothing else was said with it. Words after “affirmative, but” are added to
+  the message and read back. For anything else the phone says “I have not
+  changed it” and reads the whole draft again.
 - A second request hears the same agreement. It runs at the same time and
-  gets only the audio, not the draft or the question. Asked a yes or no
-  question, the model alone sometimes reports a yes for a hiss or a clipped
-  “wait”.
+  gets only the audio. It knows nothing of the draft, the question, the call or
+  what an agent wrote, so none of those can suggest an answer to it.
 
 A new request, hangup, lock or 90 idle seconds discards the draft. Looking
-up a session keeps the wording and requires another readback. The usual
-session identity, activity, lock and duplicate checks run after the yes.
+something up or asking a question keeps the wording and requires another
+readback. The usual session identity, activity, lock and duplicate checks run
+after that.
 You can repeat an instruction whose earlier receipt is known. An uncertain
 one is never offered again. This question catches mishearing. It is not an
 approval and does not change what the agent may do. Mishearing remains
