@@ -688,6 +688,10 @@ class Call:
             if not draft:
                 return 'Say goodbye to end the call.', None
             action, arg = 'clarify', 'unclear'
+        if (draft and draft.start and action == 'new' and arg['message'] == draft.message and flat(arg['name']) != flat(draft.label)
+                and flat(arg['name']) in [flat(r['label']) for r in self.rows if r] and not re.search(r'(?i)\b(?:call|name)', arg['heard'])):
+            # "Let umbra do that instead" names a session that exists. The readback says who gets it.
+            action, arg = 'recipient', arg['name']
         if action == 'recipient' and draft and draft.start:
             # A listed session gets the task instead, or the name is that of another group.
             rows, _ = await self.lookup()

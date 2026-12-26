@@ -345,6 +345,15 @@ class Drafts(test_sessions.RelayTests):
         self.assertEqual(await self.say(('recipient', {'to': 'billing'})), 'To session 2, billing-api: Fix the login. Shall I send it?')
         await fresh()
         self.assertEqual(await self.say(answer('No, session three.', 'negative')), 'To session 3, garden: Fix the login. Shall I send it?')
+        # The model may take a listed session for the name of the new one.
+        await fresh()
+        self.assertEqual(await self.say(new('Fix the login.', 'studio', 'billing api', heard='No, let billing api do that instead.')),
+                         'To session 2, billing-api: Fix the login. Shall I send it?')
+        for task, heard in (('Fix the login.', 'Call it billing api.'), ('Fix the logout.', 'No, the logout, billing api.')):
+            await fresh()
+            self.assertEqual(await self.say(new(task, 'studio', 'billing api', heard=heard)),
+                             'There already is a session called billing-api. What should I call the new one?')
+        self.assertIn('called harvest.', await self.say(new('Fix the login.', 'studio', 'harvest', heard='Let harvest do that instead.')))
         self.assertFalse(self.starts() + self.fixture.sent)
         # The agreement can come with the plan repeated by the model.
         await fresh()

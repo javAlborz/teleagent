@@ -164,7 +164,8 @@ at a time, as the owner of the sessions. Without it the phone says that it
 cannot start sessions. To set it up on a Linux host with systemd and tmux:
 
 1. Copy starter.py to /opt/teleagent-session-relay, beside the relay.
-2. Install `teleagent-session-starter.socket` and `teleagent-session-starter@.service`.
+2. Install `teleagent-session-starter.socket`, and `teleagent-session-starter.service` under the name
+   `teleagent-session-starter@.service`.
 3. Add a drop-in for the service with `User=` and the owner of the sessions.
 4. Write /etc/teleagent-session-starter.json, owned by root:
 
