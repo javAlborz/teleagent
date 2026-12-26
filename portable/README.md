@@ -394,7 +394,7 @@ Leave the setting unset or empty to keep the usual behavior.
 
 | Say | What happens |
 |---|---|
-| “Could you ask session three why the tests are failing?” | “To session 3, billing-api: Why are the tests failing? Shall I send it? Affirmative or negative?” |
+| “Could you ask session three why the tests are failing?” | “To session 3, billing-api: Why are the tests failing? Shall I send it?” |
 | “Affirmative” | Sends that message once. “Yes” is not enough, so nobody sends by accident. |
 | “Negative”, “no” or “never mind” | Drops the message. |
 | “No, session four” | Keeps the message and reads the new recipient. |
@@ -456,10 +456,12 @@ Browsing, reading, settings and receipts take one pass and no confirmation.
 The controller resolves the recipient from its own numbered list. It holds
 one draft for the current call. An agreement counts only when all of these hold.
 
-- The provider's transcript of the readback matches the draft and all but
-  its last moment was played without interruption.
+- The provider's transcript of the readback matches the draft, and all of the
+  message was played. Only the closing question may be cut. After an early
+  “affirmative” the phone goes on from there and then asks.
 - The caller said “affirmative”, and every other word is an agreement too.
-  After “yes” alone the phone asks for “affirmative”.
+  After “yes” alone the phone asks for “affirmative”. The readback itself never
+  says that word, so its echo cannot send anything.
 - Nothing else was said with it. Words after “affirmative, but” are added to
   the message and read back. For anything else the phone says “I have not
   changed it” and reads the whole draft again.
@@ -489,9 +491,10 @@ The controller writes one line per request to `/state/calls/YYYY-MM-DD.jsonl`.
 It holds the time, the chosen function with the words it heard, the second
 listen, whether the readback finished, the phone's answer and how long that
 took. It holds session names and drafts, so treat it as private. It holds no
-audio. For an agent's reply it holds only the length. When the phone did not
-understand, it holds the words the phone heard. Files are readable by
-the controller only and are deleted after seven days. A write failure never
+audio. For an agent's reply that was read out it holds only the length. It does
+hold answers in the phone's own words, and those can retell what an agent
+wrote. When the phone did not understand, it holds the words the phone heard.
+Files are readable by the controller only and are deleted after seven days. A write failure never
 affects a call. To read today's calls:
 
 ```bash
