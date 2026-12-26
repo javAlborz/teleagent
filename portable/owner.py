@@ -1,4 +1,4 @@
-"""Dedicated relay process. Its sole local peer is the enrolled-session broker."""
+"""Dedicated relay process. Its local peers are the enrolled-session broker and, for new sessions, the starter."""
 import asyncio
 import hmac
 import json
@@ -10,8 +10,11 @@ import unicodedata
 from inventory import check, encode
 
 SOCKET = Path('/run/teleagent-owner-session/broker.sock')
+STARTER = Path('/run/teleagent-session-starter/starter.sock')
 ROUTES = {'context', 'health', 'windows', 'inspect', 'prepare', 'forward', 'result', 'panic'}
 LABEL = re.compile('[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,79}')
+# A new session gets a name that is easy to say and safe in a window title.
+NAME = re.compile('[a-zA-Z0-9](?:-?[a-zA-Z0-9]){0,29}')
 HEX = re.compile('[a-f0-9]{64}')
 OPERATION = re.compile('job_[a-f0-9]{64}')
 
@@ -26,11 +29,28 @@ def plain(message):
 async def broker(route, body=None):
     """Fixed local API, no proxy environment, arbitrary path or redirect."""
     check(route in ROUTES and (body is None) == (route in ('health', 'context', 'windows')))
-    directory, socket = SOCKET.parent.lstat(), SOCKET.lstat()
-    check(SOCKET.resolve(strict=True) == SOCKET and directory.st_uid == 0
+    private(SOCKET)
+    return await _exchange(SOCKET, route, body)
+
+
+def private(path):
+    directory, socket = path.parent.lstat(), path.lstat()
+    check(path.resolve(strict=True) == path and directory.st_uid == 0
           and not directory.st_mode & 0o022 and socket.st_uid == 0
           and stat.S_ISSOCK(socket.st_mode) and not socket.st_mode & 0o007)
-    return await _exchange(SOCKET, route, body)
+
+
+async def starter(request):
+    """Ask the program that starts sessions. It takes one line and answers with one line."""
+    private(STARTER)
+    async with asyncio.timeout(14):
+        reader, writer = await asyncio.open_unix_connection(STARTER, limit=65536)
+        try:
+            writer.write(encode(request) + b'\n')
+            await writer.drain()
+            return json.loads(await reader.readuntil(b'\n'))
+        finally:
+            writer.close()
 
 
 async def _exchange(path, route, body):
@@ -59,24 +79,31 @@ async def _exchange(path, route, body):
 def validate_request(data):
     check(type(data) is dict)
     action = data['action']
-    fields = {'list': set(), 'windows': set(), 'panic': set(), 'select': {'target'},
-              'read': {'target', 'index'}, 'send': {'target', 'message'}}[action]
+    fields = {'list': set(), 'windows': set(), 'panic': set(), 'places': set(), 'select': {'target'},
+              'read': {'target', 'index'}, 'send': {'target', 'message'},
+              'start': {'agent', 'group', 'name', 'message'}}[action]
     check(set(data) == fields | {'action', 'operation'})
     check(OPERATION.fullmatch(data['operation']))
     if 'target' in data:
         check(HEX.fullmatch(data['target']))
     if action == 'read':
         check(type(data['index']) is int and 1 <= data['index'] <= 6)
-    if action == 'send':
+    if action == 'start':
+        check(data['agent'] in ('codex', 'claude') and LABEL.fullmatch(data['group']) and NAME.fullmatch(data['name']))
+    if action in ('send', 'start'):
         plain(data['message'])
     return data
 
 
 class Owner:
     """Prepare against one catalog identity. Only release the exact prepared plan."""
-    def __init__(self, key, rpc=broker):
-        self.rpc = rpc
+    def __init__(self, key, rpc=broker, starter=starter):
+        self.rpc, self.starter = rpc, starter
         self.key = bytes.fromhex(key)
+
+    def ref(self, session, provider, label):
+        # A label change must not silently retarget a spoken instruction.
+        return hmac.digest(self.key, b'owner-target/1\0' + encode([session, provider, label]), 'sha256').hex()
 
     async def inventory(self):
         view = await self.rpc('context')
@@ -84,9 +111,7 @@ class Owner:
         rows = {}
         for s in view['sessions']:
             check(s['provider'] in ('codex', 'claude') and LABEL.fullmatch(s['label']))
-            # A label change must not silently retarget a spoken instruction.
-            identity = encode([s['id'], s['provider'], s['label']])
-            ref = hmac.digest(self.key, b'owner-target/1\0' + identity, 'sha256').hex()
+            ref = self.ref(s['id'], s['provider'], s['label'])
             check(ref not in rows)
             rows[ref] = (s['id'], dict(target=ref, provider=s['provider'], label=s['label'],
                                       groups=[groups[g] for g in s['groupIds'] if g in groups][:8]))
@@ -94,12 +119,12 @@ class Owner:
         return rows
 
     async def execute(self, data, authorize):
-        """A send that fails before the broker is asked to deliver is refused, not uncertain."""
+        """What fails before the broker is asked to deliver, or the starter to start, is refused, not uncertain."""
         self.asked = False
         try:
             return await self.perform(data, authorize)
         except Exception:
-            if data['action'] == 'send' and not self.asked:
+            if data['action'] in ('send', 'start') and not self.asked:
                 return {'state': 'refused'}
             raise
 
@@ -112,6 +137,24 @@ class Owner:
                     'deliveryQuiesced': result.get('deliveryQuiesced') is True}
         health = await self.rpc('health')
         check(health['ready'] is True and health['deliveryPolicy'] == 'native-session-permissions-v1')
+        if action == 'places':
+            found = await self.starter({'action': 'places'})
+            return {kind: [n for n in found[kind] if LABEL.fullmatch(n)][:most] for kind, most in (('groups', 64), ('names', 256))}
+        if action == 'start':
+            # Fresh live-call check. The starter records the operation before it opens anything.
+            await authorize()
+            self.asked = True
+            try:
+                receipt = await self.starter(data)
+            except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError):
+                # A lost response can only be reconciled by a read. Never start twice.
+                receipt = await self.starter({'action': 'result', 'operation': op})
+            state = receipt['state']
+            check(state in ('accepted', 'submitted_unconfirmed', 'refused', 'outcome_unknown'))
+            if state in ('refused', 'outcome_unknown'):
+                return {'state': state}
+            # The catalog will show it under this reference once the host has found it.
+            return {'state': state, 'target': self.ref(receipt['id'], data['agent'], data['name'])}
         if action == 'windows':
             windows = (await self.rpc('windows'))['windows']
             rows = []

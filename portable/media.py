@@ -197,7 +197,7 @@ class Gate:
                             result['said'] = call.quoting
                             if call.dropped and not call.question:
                                 result['reply'] = 'I dropped the waiting draft. ' + result['reply']
-                            result['draft'] = draft and dict(key=draft.key, session=draft.session, name=draft.label,
+                            result['draft'] = draft and dict(key=draft.key, session=draft.session, name=draft.about(),
                                                              message=draft.message, aloud=draft.aloud())
                         await send(voice, ANSWER, result)
                 except Exception as error:
