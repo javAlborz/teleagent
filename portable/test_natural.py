@@ -1271,6 +1271,9 @@ class Speech(unittest.IsolatedAsyncioTestCase):
                     if when != 'before':
                         await output.answer(ws, result)
                         yield json.dumps(created)
+                    if when == 'generating':
+                        # The part made so far is not the whole answer.
+                        output.audio.extend(b'part')
                     if when == 'speaking':
                         yield json.dumps(done)
                         output.audio.extend(b'rest')
@@ -1335,6 +1338,14 @@ class Speech(unittest.IsolatedAsyncioTestCase):
                 output.audio.clear()
                 output.settle()
                 self.assertEqual(output.read, 'k')
+
+    def test_only_the_waiting_draft_goes_on(self):
+        output = voice.Output(None, dict(paired=True, mode='natural'))
+        yes = dict(name='reply_to_draft', arguments=json.dumps(dict(heard='Affirmative.', answer='affirmative')))
+        reading = dict(key='k', exact=True, complete=True)
+        for draft, expected in ((dict(key='k'), True), (dict(key='other'), False), (None, False)):
+            output.draft = draft
+            self.assertEqual(output.goes_on(yes, b'rest', None, reading), expected)
 
     async def test_an_um_does_not_lose_the_request(self):
         def chosen(item, name, **args):
