@@ -12,7 +12,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
-from dialogue import CONFIRM, HELP, REASONS, added, agreed, assent, decode, leaving, needs_quote, redirected
+from dialogue import CONFIRM, HELP, REASONS, added, agreed, assent, decode, dropping, leaving, needs_quote, redirected
 from behavior import Preferences, Profile, change
 from inventory import check, encode
 from owner import plain
@@ -589,6 +589,9 @@ class Call:
         draft, self.draft = self.draft, None
         self.dropped = False
         puzzled, self.puzzled = self.puzzled, 0
+        if action == 'instruct' and dropping(arg['heard']):
+            # Said before the readback began, it can look like the next message.
+            action, slot, arg = 'cancel', None, arg['heard']
         if draft and time.monotonic() > draft.expires:
             draft = None
             if action in ('confirm', 'repeat', 'cancel'):

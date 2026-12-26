@@ -807,6 +807,22 @@ class Drafts(test_sessions.RelayTests):
         self.assertEqual(await self.say(('overview', {'group': 'spark'})), 'spark says: All 42 tests passed. The slowest took nine seconds.')
         self.assertIn('could not find', await self.say(('overview', {'group': 'nowhere'})))
 
+    async def test_the_word_that_drops_is_never_a_message(self):
+        def told(heard):
+            return 'instruct', {'heard': heard, 'to': 'spark', 'message': heard}
+        self.busy_desk()
+        for heard in ('Negative.', 'No, negative.', 'Cancel that.', 'Never mind.', 'Forget it, please.'):
+            self.assertEqual(await self.say(told(heard)), 'Nothing is waiting.', heard)
+            self.assertIsNone(self.call.draft)
+            self.assertIn('Shall I send it?', await self.say(('instruct', {'heard': 'Tell spark to stop.', 'to': 'spark', 'message': 'Stop.'})))
+            self.assertEqual(await self.say(told(heard)), 'Dropped. Nothing was sent.', heard)
+            self.assertIsNone(self.call.draft)
+        # These can be meant for the agent. The readback decides.
+        for heard in ('No.', 'No, please.', 'Stop.', 'Cancel the deployment.', 'Tell it negative.', 'Never mind the tests.'):
+            self.assertIn('Shall I send it?', await self.say(told(heard)), heard)
+            await self.say(('reply_to_draft', {'heard': 'Negative.', 'answer': 'negative'}))
+        self.assertFalse(self.fixture.sent)
+
     async def test_a_question_about_no_session_gets_the_overview(self):
         self.busy_desk()
         overview = await self.say(('overview', {'group': 'all'}))

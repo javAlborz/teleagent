@@ -216,6 +216,12 @@ def agreed(heard):
     return True, re.fullmatch(f'(?:(?:{SEND}|{YES}|{MORE})(?: |$))+', text)['number']
 
 
+def dropping(heard):
+    """Whether the whole utterance is the phone's word for dropping a message. "No" can also answer an agent."""
+    return bool(re.fullmatch('(?:(?:no|please) )*(?:negative|cancel(?: (?:that|it|this))?|never ?mind|forget (?:it|that))(?: please)*',
+                             ' '.join(tokens(heard))))
+
+
 def leaving(heard):
     """Whether the words end a call. A cough or a misheard fragment must not."""
     text = ' '.join(tokens(heard))
