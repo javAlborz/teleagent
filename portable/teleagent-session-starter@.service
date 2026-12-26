@@ -1,0 +1,31 @@
+[Unit]
+Description=Start one session for the Teleagent phone
+CollectMode=inactive-or-failed
+
+[Service]
+# Add User= with the owner of the sessions in a drop-in. The program refuses to run as root.
+ExecStart=/usr/bin/python3 -s -B /opt/teleagent-session-relay/starter.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+StateDirectory=teleagent-session-starter
+StateDirectoryMode=0700
+RuntimeMaxSec=45
+# The agent runs under the tmux server, not in here. This only sends requests to it.
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+UMask=0077
+TasksMax=16
+MemoryMax=128M
+MemorySwapMax=0
+LimitCORE=0

@@ -1,0 +1,15 @@
+[Unit]
+Description=Requests to start a session, from the Teleagent session relay only
+ConditionPathExists=/etc/teleagent-session-starter.json
+
+[Socket]
+ListenStream=/run/teleagent-session-starter/starter.sock
+SocketUser=root
+SocketGroup=teleagent-control
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

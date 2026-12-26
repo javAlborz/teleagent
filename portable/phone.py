@@ -583,7 +583,7 @@ class Call:
         """The groups a new session can go in and the names in use. Nothing where sessions cannot be started."""
         return await self.channel.request(self.request('places', 'catalog'), self.live)
 
-    async def plan(self, agent, group, name, message, previous=None):
+    async def plan(self, agent, group, name, message):
         """Hold a new session until the caller has heard the plan and agreed. Nothing is started."""
         message = plain(message.replace('\u2019', "'"))
         if flat(message) in ('none', 'unknown'):
@@ -782,7 +782,7 @@ class Call:
         self.follow(len(self.catalog), row, sent=True)
         self.ledger.select(self.thread, row['target'])
         self.target = row['target']
-        return f'Started {draft.label} in {group}. I can reach it in about a minute, and will read its messages as they arrive.'
+        return f'Started {draft.label} in {group}. I can reach it in a minute or two, and will read its messages as they arrive.'
 
     async def respond(self, item, text, **how):
         self.quoting, self.question = None, False

@@ -35,7 +35,7 @@ class Channel:
         try:
             return await self.owner.execute(data, authorize)
         except Exception:
-            return {'state': 'outcome_unknown' if data['action'] == 'send' else 'unavailable'}
+            return {'state': 'outcome_unknown' if data['action'] in ('send', 'start') else 'unavailable'}
 
 
 async def ask(ws, response):
@@ -54,12 +54,13 @@ async def ask(ws, response):
 
 async def play(ws, case):
     fixture = Synthetic()
-    fixture.labels, fixture.panes, fixture.replies = job['labels'], [tuple(p) for p in job['panes']], dict(case['replies'])
-    fixture.kinds, fixture.grouped = job['kinds'], job['grouped']
+    fixture.labels, fixture.panes, fixture.replies = list(job['labels']), [tuple(p) for p in job['panes']], dict(case['replies'])
+    fixture.kinds, fixture.grouped = dict(job['kinds']), dict(job['grouped'])
+    fixture.spots = dict(groups=job['groups'], names=job['labels'])
     rows, talk, draft, read = [], [], None, None
     with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
         ledger = Ledger(Path(tmp) / 'phone.db')
-        call = Call(ledger, Channel(Owner('1' * 64, fixture.rpc)), False, lambda: True)
+        call = Call(ledger, Channel(Owner('1' * 64, fixture.rpc, fixture.starter)), False, lambda: True)
         await call.open()
         for n, step in enumerate(case['steps'], 1):
             if 'say' not in step:
@@ -74,7 +75,7 @@ async def play(ws, case):
                             rows.append(dict(say='<news>', reply=news))
                 check(len(rows) > before)
                 continue
-            request = dialogue.converse(['now'], call.scene(), talk, draft and dict(session=draft.session, name=draft.label, message=draft.message))
+            request = dialogue.converse(['now'], call.scene(), talk, draft and dict(session=draft.session, name=draft.about(), message=draft.message))
             request['response']['input'][-1] = dialogue.message('user', step['say'])
             done, ms = await ask(ws, request['response'])
             tool, reply = None, 'I could not understand that. Please repeat.'
@@ -90,6 +91,10 @@ async def play(ws, case):
                     reply = ' '.join(c.get('text', '') for o in done['output'] if o['type'] == 'message' for c in o['content'])
                 elif call.dropped:
                     reply = 'I dropped the waiting draft. ' + reply
+            for new in call.started.values():
+                # The host lists it a little later. Here it does so at once, after the others.
+                fixture.labels.append(new['label'])
+                fixture.kinds[new['label']], fixture.grouped[new['label']] = new['provider'], new['groups'][0]
             draft = call.draft
             if draft and reply == draft.aloud():
                 read = draft.key
@@ -103,8 +108,9 @@ async def play(ws, case):
                 if watch['seen'] is None:
                     check(await call.poll(watch) is None)
         ledger.db.close()
-    sent = [(job['labels'][n - 1], text) for n, text in zip(fixture.targets, fixture.sent)]
-    print(json.dumps(dict(name=case['name'], rows=rows, sent=sent, closed=call.closed)), flush=True)
+    sent = [(fixture.labels[n - 1], text) for n, text in zip(fixture.targets, fixture.sent)]
+    started = [[r[k] for k in ('agent', 'group', 'name', 'message')] for r in fixture.starts if r['action'] == 'start']
+    print(json.dumps(dict(name=case['name'], rows=rows, sent=sent, started=started, closed=call.closed)), flush=True)
 
 
 async def worker():

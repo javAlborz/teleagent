@@ -19,6 +19,11 @@ The session keeps its native permissions; Teleagent neither changes them nor
 answers native approval requests. An unrestricted session can act immediately.
 The portable phone's `natural` profile reads an instruction back and waits for a
 spoken “affirmative”. That catches recognition mistakes. It is not an approval gate.
+The same profile can start one new personal session with a first task. The relay
+asks `portable/starter.py`, a separate owner process with one fixed action, no
+free folder or command, and a durable record of each operation. It never answers
+a question on an agent's screen. A new session is reachable only after the host
+has enrolled it like any other.
 There is no promise to classify free-form instructions into safe versus risky
 actions. Managed phone jobs remain read-only and arbitrary privileged tools
 remain unavailable.

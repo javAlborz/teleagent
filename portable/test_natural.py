@@ -229,12 +229,13 @@ class Drafts(test_sessions.RelayTests):
         # Other words, another key, a second listener that heard something else, or a session number do not start it.
         self.assertEqual(await self.say(answer('Yes, go ahead.')), dialogue.CONFIRM.replace('send', 'start'))
         self.assertEqual(await self.say(answer('Affirmative.'), read=None), plan.replace('New', 'First the whole message. New'))
-        self.assertIn('did not clearly hear', await self.say(answer('Affirmative.'), words='A firm tip.'))
+        for words in ('A firm tip.', 'Affirmative, session two.', None):
+            self.assertIn('did not clearly hear', await self.say(answer('Affirmative.'), words=words))
         self.assertIn('To session 2, billing-api: Fix the login. Shall I send it?', await self.say(answer('Affirmative, session two.')))
         await self.say(new('Fix the login', 'studio', 'login fix'))
         self.assertFalse(self.starts() + self.fixture.sent)
         reply = await self.say(answer('Affirmative.'))
-        self.assertEqual(reply, 'Started login-fix in studio. I can reach it in about a minute, and will read its messages as they arrive.')
+        self.assertEqual(reply, 'Started login-fix in studio. I can reach it in a minute or two, and will read its messages as they arrive.')
         self.assertTrue(self.call.outcome)
         self.assertEqual(self.starts(), [('codex', 'studio', 'login-fix', 'Fix the login')])
         self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.')))
@@ -273,6 +274,8 @@ class Drafts(test_sessions.RelayTests):
             self.assertIsNone(self.call.draft)
         self.assertIn('too long', await self.say(new('word ' * 100 + 'end', 'studio', 'xy')))
         self.assertIn('in infra-main, called xy.', await self.say(new('Do it.', 'infra', 'xy')))
+        self.fixture.spots['groups'].append('infra-web')
+        self.assertEqual(await self.say(new('Do it.', 'infra', 'xy')), 'Which group should it go in? There is infra-main and infra-web.')
         # Beside the session the call is about. The plan says so.
         self.fixture.grouped = {'garden': 'studio'}
         self.fixture.labels.append('attic')
@@ -328,6 +331,13 @@ class Drafts(test_sessions.RelayTests):
         self.assertFalse(self.call.started or self.call.watches)
         self.assertEqual(await self.say(new('Fix the login.', 'studio', 'umbra')),
                          'I may already have started umbra. Look at studio on the computer first.')
+        # Nothing at all comes back from the starter.
+        request = self.call.request('start', 'gone', agent='codex', group='studio', name='gone', message='Go.')
+        with patch.object(self.agent, 'starter', AsyncMock(side_effect=OSError)):
+            self.assertEqual(await self.channel.request(request, lambda: True), {'state': 'outcome_unknown'})
+        await self.say(new('Fix the login.', 'studio', 'twice'))
+        with patch.object(self.ledger, 'claim', return_value=False):
+            self.assertEqual(await self.say(answer('Affirmative.')), 'Duplicate or locked. Nothing was started.')
         # The emergency stop ends starting as well.
         self.fixture.begun = 'accepted'
         await self.say(new('Fix the login.', 'studio', 'other'))
@@ -356,6 +366,9 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('shall I start it?', asked('new'))
         self.assertIn('shall I send it?', asked(3))
         self.assertIn('which session', asked(None))
+        for heard, agrees in (('Affirmative.', True), ('Yes.', False), ('Make it Claude.', False)):
+            name, args = new('Run.', 'studio', 'umbra', heard=heard)
+            self.assertEqual(dialogue.agreeing(dict(name=name, arguments=json.dumps(args))), agrees)
         aloud = phone.Draft('k', 'new', 't', 'umbra', 'Run.', 0, 0, start=dict(agent='codex', group='studio', name='umbra')).aloud()
         self.assertTrue(.5 < dialogue.addressed(aloud, 'Run.') < .8)
 

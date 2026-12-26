@@ -151,7 +151,22 @@ async def main():
         for key, value in job['fixture'].items():
             setattr(fixture, key, copy.deepcopy(value))
         gate = media.Gate(root, 'realtime')
-        gate.channel = Relay(root / 'relay', Owner('1' * 64, fixture.rpc))
+
+        async def starter(request):
+            reply = await fixture.starter(request)
+            if 'id' in reply:
+                def join(name=request['name']):
+                    # The host lists it a little later, after the others.
+                    fixture.labels.append(name)
+                    fixture.kinds[name], fixture.grouped[name] = request['agent'], request['group']
+                    fixture.replies[name] = 'I started on it. The first result is there.'
+                asyncio.get_running_loop().call_later(12, join)
+            return reply
+
+        def sofar():
+            note('sent so far', messages=list(fixture.sent), to=list(fixture.targets), started=[
+                [r[k] for k in ('agent', 'group', 'name', 'message')] for r in fixture.starts if r['action'] == 'start'])
+        gate.channel = Relay(root / 'relay', Owner('1' * 64, fixture.rpc, starter))
         original = asyncio.open_connection
         async with await asyncio.start_server(voice.call, '127.0.0.1', 0) as audio, \
                 await asyncio.start_server(gate.client, '127.0.0.1', 0) as pbx:
@@ -168,13 +183,13 @@ async def main():
                 try:
                     for action in script:
                         await phone.step(dict(action, fixture=fixture))
-                        note('sent so far', messages=list(fixture.sent), to=list(fixture.targets))
+                        sofar()
                     if script:
                         await phone.step({})
                 except TimeoutError:
                     note('silence')
                 finally:
-                    note('sent so far', messages=list(fixture.sent), to=list(fixture.targets))
+                    sofar()
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)

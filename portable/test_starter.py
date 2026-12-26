@@ -186,9 +186,11 @@ class Starter(unittest.TestCase):
                 self.ask(action)
         self.assertFalse(self.commands)
         # Well formed, but there is no such group, or the name is taken.
+        server = CodexServer(self.root / 'codex.sock')
         for n, fields in enumerate(({'group': 'studio'}, {'group': 'private'}, {'name': 'Spark'})):
             self.assertEqual(self.ask(operation=f'job_{n:064}', **fields), {'state': 'refused'}, fields)
-        self.assertFalse(self.windows())
+        self.assertFalse(self.windows() + server.calls)
+        self.assertEqual(self.ask()['state'], 'accepted')
 
     def test_the_relay_talks_to_it_in_lines(self):
         async def run():
