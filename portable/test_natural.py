@@ -76,6 +76,8 @@ class Drafts(test_sessions.RelayTests):
             self.assertEqual(dialogue.decode('clarify', json.dumps(clarify(heard)[1]), True)[0], 'hangup', heard)
             for taken in ('negative', 'unclear', 'affirmative', 'repeat'):
                 self.assertEqual(dialogue.decode('reply_to_draft', json.dumps(dict(heard=heard, answer=taken)), True)[0], 'hangup', heard)
+            self.assertEqual(dialogue.decode('instruct', json.dumps(dict(heard=heard, to='selected', message=heard)), True)[0], 'hangup', heard)
+        self.assertEqual(dialogue.decode('instruct', json.dumps(dict(heard='Tell it goodbye.', to='selected', message='Goodbye.')), True)[0], 'instruct')
         for heard in ('Okay.', 'My colleague said goodbye.', 'Do not say goodbye.', 'Okay, never mind.', 'Tell it goodbye.', 'By the way.'):
             self.assertFalse(dialogue.farewell(heard), heard)
             self.assertEqual(dialogue.decode('clarify', json.dumps(clarify(heard)[1]), True)[0], 'clarify', heard)
@@ -703,6 +705,10 @@ class Drafts(test_sessions.RelayTests):
         scene = self.call.scene()
         self.assertEqual(scene['sessions'][:4], ['1 spark, codex, in garden', '2 umbra, codex, in garden', '3 mrktQA, codex, in infra',
                                                  '4 desk3, codex, in main'])
+        self.assertEqual(scene['now'][:4], ['spark is finished', 'umbra is working', 'mrktQA is waiting for the caller and working', 'desk3 is quiet'])
+        # Only the voice that answers gets the states. The choice of a function could take the one that waits for the one that is meant.
+        self.assertNotIn('is working', json.dumps(dialogue.converse(['x'], scene, [])))
+        self.assertIn('mrktQA is waiting for the caller and working', json.dumps(dialogue.respond(scene, [])))
         self.assertEqual((scene['messages'], scene['sent']), ([], []))
         self.assertIn('It says: Shall I merge', await self.say(('overview', dict(heard='What is new?', group='all'))))
         scene = self.call.scene()
@@ -949,20 +955,49 @@ class Drafts(test_sessions.RelayTests):
 
     async def test_groups_say_what_they_leave_out(self):
         self.desk()
-        self.fixture.panes = []
-        missing = 'I see no group for 5 sessions.'
+        self.fixture.panes, self.fixture.spots = [], dict(groups=['main', 'studio'], names=[])
+        missing = '5 sessions are in no group that I can see.'
         self.assertEqual(await self.say(('list_groups', {})),
                          f'2 groups.\nmain, 1 session.\nstudio, 1 session.\n{missing}')
         self.assertIn('Session 6', await self.say(('sessions_in_group', {'group': 'Main'})))
         self.assertEqual(await self.say(('sessions_in_group', {'group': 'infra'})),
-                         'I see no agents in infra.')
+                         'I see no group called infra. There is main and studio.')
         self.fixture.grouped = {}
-        self.assertEqual(await self.say(('list_groups', {})), 'I see no group for 7 sessions.')
+        self.assertEqual(await self.say(('list_groups', {})),
+                         '2 groups.\nmain, no sessions.\nstudio, no sessions.\n7 sessions are in no group that I can see.')
         self.fixture.grouped = None
-        self.assertNotIn('I see no', await self.say(('list_groups', {})))
+        self.assertNotIn('no group', await self.say(('list_groups', {})))
+
+    async def test_a_group_without_an_agent_is_still_a_group(self):
+        self.busy_desk()
+        self.fixture.spots = dict(groups=['garden', 'infra', 'main', 'studio', 'workshop'], names=[])
+        await self.call.open()
+        self.assertEqual(self.call.scene()['groups'], ['garden, 2 sessions', 'infra, 2 sessions', 'main, 2 sessions', 'studio, 1 session',
+                                                       'workshop, no sessions'])
+        self.assertIn('\nworkshop, no sessions.', await self.say(('list_groups', {})))
+        self.assertEqual(await self.say(('sessions_in_group', {'group': 'Work shop'})), 'workshop has no sessions.')
+        # A group that was made during the call.
+        self.fixture.spots['groups'].append('attic')
+        self.assertEqual(await self.say(('sessions_in_group', {'group': 'attic'})), 'attic has no sessions.')
+        # A host that cannot start sessions does not say which groups there are.
+        self.call.groups = None
+
+        async def spots():
+            return {'state': 'unavailable'}
+        self.call.spots = spots
+        self.assertNotIn('groups', self.call.scene())
+
+        async def broken():
+            raise OSError()
+        for self.call.spots in (broken, spots):
+            await self.call.open()
+            self.assertIn('spark is finished', self.call.scene()['now'])
+        self.assertEqual(await self.say(('sessions_in_group', {'group': 'workshop'})), 'I see no agents in workshop.')
+        self.assertIn('4 groups.', await self.say(('list_groups', {})))
 
     async def test_groups_come_from_the_windows_too(self):
         self.busy_desk()
+        self.fixture.spots = dict(groups=['garden', 'infra', 'main', 'studio'], names=[])
         self.assertEqual(await self.say(('list_groups', {})),
                          '4 groups.\ngarden, 2 sessions.\ninfra, 2 sessions.\nmain, 2 sessions.\nstudio, 1 session.')
         reply = await self.say(('sessions_in_group', {'group': 'infra'}))
@@ -974,7 +1009,8 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('Session 6', await self.say(('sessions_in_group', {'group': 'attic'})))
         # Two windows share a name, so neither speaks for the session. It has no group of its own here.
         self.fixture.grouped = {}
-        self.assertTrue((await self.say(('list_groups', {}))).endswith('I see no group for shell.'))
+        self.assertTrue((await self.say(('list_groups', {}))).endswith('shell is in no group that I can see.'))
+        self.assertIn('7 shell, claude, in no group that you can see', self.call.scene()['sessions'])
         # Only for telling. The recipient still comes from what the sessions themselves say.
         self.assertIn('could not find', await self.say(ask('garden', 'Run the tests.')))
         self.assertIsNone(self.call.draft.target)
@@ -993,7 +1029,7 @@ class Drafts(test_sessions.RelayTests):
     async def test_an_overview_starts_with_what_needs_the_caller(self):
         self.busy_desk()
         self.assertEqual(await self.say(('overview', {'group': 'all'})), '\n'.join([
-            'mrktQA in infra needs you. It says: Shall I merge pull request 150?',
+            'mrktQA in infra needs you and is still working. It says: Shall I merge pull request 150?',
             'spark in garden has finished. It says: All 42 tests passed.',
             'Working: umbra in garden, deskC in main.',
             'Quiet: desk3 and shell in main, colorpicker and loner in infra, Shell in studio.',
@@ -1007,7 +1043,7 @@ class Drafts(test_sessions.RelayTests):
     async def test_an_overview_of_one_group(self):
         self.busy_desk()
         self.assertEqual(await self.say(('overview', {'group': 'Infra'})), '\n'.join([
-            'mrktQA needs you. It says: Shall I merge pull request 150?',
+            'mrktQA needs you and is still working. It says: Shall I merge pull request 150?',
             'Quiet: colorpicker and loner.', 'I can see but not reach loner.']))
         # A name that is no group can still be a session.
         self.assertEqual(await self.say(('overview', {'group': 'spark'})), 'spark says: All 42 tests passed. The slowest took nine seconds.')
@@ -1053,20 +1089,39 @@ class Drafts(test_sessions.RelayTests):
         plain = Call(self.ledger, self.channel, False, lambda: True)
         self.assertEqual(await plain.respond('x', 'Read it'), 'Session unavailable. Ask for the current list.')
 
+    async def test_a_question_while_a_message_waits_is_about_its_session(self):
+        self.busy_desk()
+        await self.say(ask('spark', 'Write to the customer.'))
+        self.assertEqual(await self.say(('answer', {'heard': 'How many tests was that again?', 'session': 'none'})), '')
+        self.assertTrue(self.call.question)
+        self.assertEqual([m['from'] for m in self.call.scene()['messages']], ['spark'])
+        # The message still waits, and an agreement is good only after it was read out again.
+        self.assertEqual((self.call.draft.label, self.call.draft.message), ('spark', 'Write to the customer.'))
+        self.assertIn('Shall I send it', await self.say(answer('Affirmative.'), read=None))
+        self.assertFalse(self.fixture.sent)
+        self.assertIn('Sent to spark', await self.say(answer('Affirmative.')))
+        # With another session in the call, a question that names nobody stays general.
+        await self.say(ask('umbra', 'Stop.'))
+        before = self.call.target
+        await self.say(('answer', {'heard': 'Did you send it?', 'session': 'none'}))
+        self.assertEqual(self.call.target, before)
+
     async def test_a_question_about_every_session_looks_first(self):
         self.busy_desk()
         self.call.target = 'x'
         self.assertEqual(await self.say(('answer', {'session': 'all'})), '')
         self.assertTrue(self.call.question)
         self.assertFalse(self.call.quoting)
-        self.assertIn('mrktQA in infra needs you.', self.call.scene()['overview'])
+        self.assertIn('mrktQA in infra needs you and is still working.', self.call.scene()['overview'])
         self.assertFalse(self.fixture.sent)
 
     async def test_waiting_windows_are_a_sentence(self):
         self.fixture.panes = [('spark', 'garden', 'waiting working'), ('umbra', 'main', 'unread'), ('shell', 'main', '')]
-        self.assertEqual(await self.say(('list_windows', {'filter': 'waiting'})), 'spark in garden is waiting for you.')
+        both = 'spark in garden is waiting for you and is working.'
+        for state in ('waiting', 'working'):
+            self.assertEqual(await self.say(('list_windows', {'filter': state})), both)
         self.assertEqual(await self.say(('list_windows', {'filter': 'all'})),
-                         'spark in garden is waiting for you.\numbra in main has finished.\nshell in main is quiet.')
+                         both + '\numbra in main has finished.\nshell in main is quiet.')
 
     async def test_a_quiet_overview(self):
         self.desk()
@@ -1080,7 +1135,22 @@ class Drafts(test_sessions.RelayTests):
         self.busy_desk()
         self.fixture.replies = dict(spark=None, mrktQA=None)
         reply = await self.say(('overview', {'group': 'all'}))
-        self.assertIn('mrktQA in infra needs you.\nspark in garden has finished.\nWorking', reply)
+        self.assertIn('mrktQA in infra needs you and is still working.\nspark in garden has finished.\nWorking', reply)
+
+    def test_alternatives_sound_like_alternatives(self):
+        self.assertEqual(spoken('It costs money. May I?\n- Allow it once\n- Use the copy'), 'It costs money. May I? Allow it once. Or: Use the copy.')
+        self.assertEqual(spoken('May I?\n\n* Yes, now\n\n* Wait\n* Never\n'), 'May I? Yes, now. Or: Wait. Or: Never.')
+        self.assertEqual(spoken('**Which way?**\n  - Left\n  - Right'), 'Which way? Left. Or: Right.')
+        # Any text an agent writes is read at once.
+        start = time.perf_counter()
+        for text in ('x?\n' + ' ' * 20000 + 'y', 'May I?\n' + '- a\n' * 5000 + 'end', '?\n' * 10000 + '- a\n- b', '?\n- a?\n' * 4000 + 'z'):
+            spoken(text[:20000])
+        self.assertLess(time.perf_counter() - start, 2)
+        # Other lists stay as they are, also a question that the agent answers itself.
+        self.assertEqual(spoken('Done:\n- tests\n- docs'), 'Done: tests. docs.')
+        self.assertEqual(spoken('What is left?\n- tests\n- docs\n\nI go on now.'), 'What is left? tests. docs. I go on now.')
+        self.assertEqual(spoken('What is left?\n- tests'), 'What is left? tests.')
+        self.assertEqual(spoken('Which one?\n1. Add\n2. Cache'), 'Which one? 1: Add. 2: Cache.')
 
     def test_a_headline_is_short(self):
         self.assertEqual(headline('Done. Tests pass. What next?'), 'What next?')
