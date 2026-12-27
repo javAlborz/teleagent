@@ -452,7 +452,8 @@ def around(case):
     name = NAMES[CURRENT - 1]
     scene = dict(sessions=[f"{i} {n}, {KINDS.get(n, 'codex')}, in {GROUPS[n]}" + (', the call is about this one now' if i == current else '')
                            for i, n in enumerate(NAMES, 1)],
-                 messages=[{'from': name, 'text': MESSAGE}] if current else [], sent=[])
+                 messages=[{'from': name, 'text': MESSAGE}] if current else [], sent=[],
+                 groups=['infra, 2 sessions', 'main, 2 sessions', 'media, 2 sessions', 'shop, 2 sessions', 'studio, no sessions'])
     talk = [('phone', 'Teleagent ready. Ask for sessions or waiting windows.')]
     if current:
         talk += [('caller', 'Read color picker.'), ('phone', f'{name} says: [its last message]')]
@@ -462,7 +463,7 @@ def around(case):
                  ('phone', f'Sent to {name}. I will read its messages as they arrive.')]
     if group == 'b':
         talk += [('caller', 'List my sessions.'), ('phone', '8 sessions.\n' + '\n'.join(f'{i}, {n}.' for i, n in enumerate(NAMES, 1))),
-                 ('caller', 'What groups are there?'), ('phone', '4 groups.\ninfra, 2 sessions.\nmain, 2 sessions.\nmedia, 2 sessions.\nshop, 2 sessions.')]
+                 ('caller', 'What groups are there?'), ('phone', '5 groups.\ninfra, 2 sessions.\nmain, 2 sessions.\nmedia, 2 sessions.\nshop, 2 sessions.\nstudio, no sessions.')]
     if case.get('asked'):
         talk += [('caller', case['asked']), ('phone', 'What should I tell it?')]
     draft = case.get('draft')

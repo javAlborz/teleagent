@@ -443,9 +443,9 @@ Leave the setting unset or empty to keep the usual behavior.
 | “Send it a message” | Asks “What should I tell it?” and takes your next sentence as the message. |
 | “Start a new Codex session in garden, call it harvest, and let it fix the login page” | “New codex session in garden, called harvest. Its first task: Fix the login page. Shall I start it?” |
 | “Tell me when session two answers” | Reads its new messages as they arrive. |
-| “How is everything going?” or “how is infra going?” | Says who needs you and who has finished, with one sentence from each, then who is working or quiet. |
+| “How is everything going?” or “how is infra going?” | Says who needs you and who has finished, with one sentence from each, then who is working or quiet. A session can need you and still be working. |
 | “List sessions” or “find desk C” | Reads every session by name, or finds one as you say it. |
-| “List my groups” | Reads the groups and says which sessions have none. |
+| “List my groups” | Reads every group, also those without a session, and says which sessions have none. |
 | “Is that all?”, “which of those are Claude?” or “did my message arrive?” | Answers from the call so far. |
 | “Goodbye” | Ends the call. Other sounds do not. |
 
@@ -455,7 +455,8 @@ spoken for a second. It never interrupts a waiting draft. An agent can write
 several messages before it is done, so a new message is not proof that the
 work is complete. The check reads the session's history and uses no model.
 Long replies start with about sixty words. Links and code blocks are named,
-not spelled out. The full reply includes the code.
+not spelled out. The full reply includes the code. If a message ends with a
+question and a list of answers, they are read as alternatives with “or”.
 
 A question about no session in particular, such as “what do you need from me?”
 when nothing is selected, gets the same overview.

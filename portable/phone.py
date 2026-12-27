@@ -37,6 +37,14 @@ def status(state):
 
 
 STATES = ('waiting', 'is waiting for you'), ('working', 'is working'), ('unread', 'has finished'), ('idle', 'is quiet')
+# The same for the model, which speaks to the caller itself.
+KNOWN = dict(waiting='waiting for the caller', working='working', unread='finished', idle='quiet')
+
+
+def doing(states):
+    """What a window shows now, most urgent first. It can wait for the caller and still be working."""
+    now = [state for state in ('waiting', 'working') if state in states]
+    return now or [state for state in ('unread', 'idle') if state in states][:1]
 
 
 def number(token):
@@ -109,7 +117,8 @@ def listed(names):
 def ungrouped(rows):
     """Say which sessions the group list leaves out."""
     names = [row['label'] for row in rows if row and not row['groups']]
-    return f"I see no group for {listed(names) if len(names) < 5 else several(len(names), 'session')}." if names else ''
+    return (f"{listed(names) if len(names) < 5 else several(len(names), 'session')} {'is' if len(names) == 1 else 'are'} "
+            'in no group that I can see.') if names else ''
 
 
 def pairs(windows, rows):
@@ -157,8 +166,12 @@ def spoken(text, full=False):
     text = re.sub(r'(?s)```[^\n`]*\n(.*?)(?:```|$)', r'\n\1\n' if full else '\nThere is a code block here.\n', text)
     text = re.sub(r'\[([^\]\n]+)\]\([^)\s]+\)', r'\1', text)
     text = re.sub(r'https?://([^/\s)>]+)[^\s)>]*', r'a link to \1', text)
-    lines = []
-    for line in text.splitlines():
+    lines, written = [], [line for line in text.splitlines() if line.strip()]
+    options = next((i for i, line in enumerate(reversed(written)) if not re.match(r'\s*[-*+]\s', line)), 0)
+    if options > 1 and written[-options - 1].rstrip(' *_').endswith('?'):
+        # A question that ends in a list offers alternatives. Without their marks they would sound like statements.
+        written[1 - options:] = ['- Or: ' + line.lstrip()[1:].lstrip() for line in written[1 - options:]]
+    for line in written:
         if re.fullmatch(r'[\s|:*_-]*', line):
             continue
         line = re.sub(r'^\s*(?:#{1,6}|[-*+>])\s+', '', line).replace('**', '').replace('`', '').strip()
@@ -393,6 +406,8 @@ class Call:
         self.polls = 0
         # What the model may know: the sessions, their groups, what agents wrote and what was sent.
         self.rows, self.places, self.notes, self.review = [], {}, [], None
+        # What each session was doing at the last look, and every group. None while the groups are unknown.
+        self.states, self.groups = {}, None
         # Sessions started in this call that the host has not listed yet.
         self.started = {}
         last = ledger.db.execute('SELECT state FROM delivery WHERE thread=? ORDER BY rowid DESC LIMIT 1', (self.thread,)).fetchone()
@@ -433,6 +448,7 @@ class Call:
         """Look around once, so that the first sentence can already name any session."""
         rows, _ = await self.lookup()
         await self.placed(rows, 'open')
+        await self.regroup()
 
     def note(self, label, reply, earlier=False):
         """Keep what an agent wrote, newest last. Without a reply, keep that there was none."""
@@ -446,8 +462,8 @@ class Call:
 
     def scene(self):
         """What the model gets to know. Names and messages are data in it, and nothing in it can send."""
-        sessions = [f"{i} {row['label']}, {row['provider']}"
-                    + (f", in {', '.join(groups)}" if (groups := row['groups'] or self.places.get(row['target'])) else '')
+        homes = {row['target']: row['groups'] or self.places.get(row['target'], []) for row in self.rows if row}
+        sessions = [f"{i} {row['label']}, {row['provider']}, in {', '.join(homes[row['target']]) or 'no group that you can see'}"
                     + (', just started and not reachable yet' if row['target'] in self.started else '')
                     + (', the call is about this one now' if row['target'] == self.target else '')
                     for i, row in enumerate(self.rows, 1) if row]
@@ -455,7 +471,12 @@ class Call:
         silent = [w['label'] for w in self.watches.values() if w['told'] and not w['new']]
         messages = [dict(n, older='Written before the last message that was sent to it. It has not answered yet.')
                     if n['from'] in silent else n for n in self.notes[-8:]]
-        scene = dict(sessions=sessions[:64], messages=messages, sent=self.sent[-5:])
+        now = [f"{row['label']} is {' and '.join(KNOWN[s] for s in found)}" for row in self.rows
+               if row and (found := doing(self.states.get(row['target'], [])))]
+        scene = dict(sessions=sessions[:64], now=now[:64], messages=messages, sent=self.sent[-5:])
+        if self.groups is not None:
+            used = Counter(group for home in homes.values() for group in home)
+            scene['groups'] = [f"{group}, {several(used[group], 'session') if used[group] else 'no sessions'}" for group in self.groups]
         if self.review:
             scene['overview'] = self.review
         while scene['messages'] and len(encode(scene)) > 30000:
@@ -519,10 +540,17 @@ class Call:
         watch['sent'] = False
         return f"{watch['label']} is waiting for an answer on its screen. I cannot give that by phone."
 
+    def seen_in(self, windows, rows):
+        """Remember the group and the state of every session that has a window."""
+        mates = pairs(windows, rows)
+        self.places = {target: window['groups'] for target, window in mates.items()}
+        self.states = {target: window['states'] for target, window in mates.items()}
+        return mates
+
     async def placed(self, rows, item):
         """Add the group of its window where a session has none of its own."""
         windows = (await self.channel.request(self.request('windows', item), self.live))['windows']
-        self.places = {target: window['groups'] for target, window in pairs(windows, rows).items()}
+        self.seen_in(windows, rows)
         return [row and dict(row, groups=row['groups'] or self.places.get(row['target'], [])) for row in rows]
 
     def present(self, lines, offset=0, size=None):
@@ -537,7 +565,7 @@ class Call:
         """Every session by urgency, with one sentence from those that have news. None for an unknown group."""
         windows = (await self.channel.request(self.request('windows', item), self.live))['windows']
         rows, _ = await self.lookup()
-        mates = pairs(windows, rows)
+        mates = self.seen_in(windows, rows)
         found = [dict(w, row=next((r for r in rows if r and mates.get(r['target']) is w), None)) for w in windows]
         shown = [f['row']['target'] for f in found if f['row']]
         found += [dict(label=r['label'], groups=r['groups'], states=['unknown'], row=r)
@@ -555,7 +583,7 @@ class Call:
             return f" in {f['groups'][0]}" if f['groups'] and not group else ''
         lines, quoted = [] if parts['waiting'] else ['Nobody needs you.'], False
         for n, f in enumerate(parts['waiting'] + parts['unread']):
-            line = f"{f['label']}{place(f)} {'needs you' if f in parts['waiting'] else 'has finished'}."
+            line = f"{f['label']}{place(f)} {'needs you' if f in parts['waiting'] else 'has finished'}{' and is still working' if 'working' in f['states'] else ''}."
             if f['row'] and n < 5:
                 reply = await self.channel.request(
                     self.request('read', f'{item}-{n}', target=f['row']['target'], index=1), self.live)
@@ -581,7 +609,16 @@ class Call:
 
     async def spots(self):
         """The groups a new session can go in and the names in use. Nothing where sessions cannot be started."""
-        return await self.channel.request(self.request('places', 'catalog'), self.live)
+        found = await self.channel.request(self.request('places', 'catalog'), self.live)
+        self.groups = found.get('groups', self.groups)
+        return found
+
+    async def regroup(self):
+        """Look which groups there are. Without an answer the phone knows only those of the sessions."""
+        try:
+            await self.spots()
+        except Exception:
+            check(self.live())
 
     async def plan(self, agent, group, name, message):
         """Hold a new session until the caller has heard the plan and agreed. Nothing is started."""
@@ -835,6 +872,9 @@ class Call:
                         if agreement.start:
                             return await self.launch(item, agreement)
                         action, slot, arg = 'send', agreement.session, agreement.message
+                    elif action == 'answer' and slot is None and self.target is None and self.draft and type(self.draft.session) is int:
+                        # Nobody was named yet but the one whose message waits, so the question is about its work.
+                        slot = self.draft.session
                 elif direct:
                     if needs_quote(tool):
                         if action == 'send' and slot is None and not focused:
@@ -897,7 +937,7 @@ class Call:
                 check(self.live())
                 rows = [w for w in result['windows'] if not filters or filters.intersection(w['states'])]
                 names = ([f"{w['label']}{' in ' + w['groups'][0] if w['groups'] else ''} "
-                          + next((text for state, text in STATES if state in w['states']), 'has an unknown state') + '.' for w in rows]
+                          + (' and '.join(dict(STATES)[s] for s in doing(w['states'])) or 'has an unknown state') + '.' for w in rows]
                          if whole else self.preferences.current.windows(rows))
                 if natural and not names and filters:
                     return (f"No window is {' or '.join(sorted(filters))}. "
@@ -938,6 +978,8 @@ class Call:
                         'Which number?', 'Ask again with the number.')
             if natural and action in ('groups', 'group', 'search', 'answer'):
                 rows = await self.placed(rows, item)
+                if action in ('groups', 'group'):
+                    await self.regroup()
                 check(self.live())
             if action == 'answer':
                 # The voice answers from the scene. Look first at what the session wrote by now.
@@ -982,10 +1024,13 @@ class Call:
                     if row:
                         for group in set(row['groups']):
                             counts[group] = counts.get(group, 0) + 1
+                if natural:
+                    # A group can be there without an agent in it.
+                    counts = dict({group: 0 for group in self.groups or []}, **counts)
                 order = sorted(counts, key=str.casefold)
                 if natural:
                     lines = [several(len(order), 'group') + '.'] if order else []
-                    lines += [f"{g}, {several(counts[g], 'session')}." for g in order]
+                    lines += [f"{g}, {several(counts[g], 'session') if counts[g] else 'no sessions'}." for g in order]
                     lines += [text for text in [ungrouped(rows)] if text]
                 else:
                     lines = [f'{g}, {counts[g]}' for g in order]
@@ -1019,7 +1064,9 @@ class Call:
                 if natural and not lines and action == 'search':
                     return f'I found no session called {arg}. Say list sessions to hear the names.'
                 if natural and not lines and action == 'group':
-                    return f'I see no agents in {arg}.'
+                    known = next((group for group in self.groups or [] if flat(group) == flat(arg)), None)
+                    return f'{known} has no sessions.' if known else f'I see no agents in {arg}.' if not self.groups else (
+                        f'I see no group called {arg}. There is {listed(self.groups)}.')
                 if whole and action == 'list' and lines:
                     lines.insert(0, several(len(lines), 'session') + '.')
                 return self.present(lines or ['No matching sessions.' if action != 'list'
