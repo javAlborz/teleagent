@@ -12,7 +12,7 @@ import time
 from dialogue import MODES
 from inventory import check
 from frames import ASK, ANSWER, START, NO_CREDIT, frame, send
-from phone import Call, Ledger
+from phone import Call, Ledger, Memory
 from relay import Channel
 
 
@@ -43,6 +43,8 @@ class Journal:
         for path in self.folder.glob('????-??-??.jsonl'):
             if path.stem <= oldest:
                 path.unlink(missing_ok=True)
+        # The end of the last call follows the same rule.
+        Memory(self.folder.parent).trim()
 
     def write(self, call, **entry):
         try:
@@ -118,6 +120,7 @@ class Gate:
             finally:
                 call.closed = True
                 self.active = None
+                call.memory.save(call)
                 self.journal.write(call, event='end', seconds=int(time.monotonic() - started))
                 print(f'Call ended. Resume={leg == "77"} seconds={int(time.monotonic()-started)} '
                       f'requests={len(call.seen)} selected={call.target is not None}', flush=True)
@@ -171,7 +174,7 @@ class Gate:
                         reply = await call.respond(query['item'], query.get('text'), tool=query.get('tool'),
                                                    direct=mode == 'direct', words=query.get('quote'),
                                                    turn=query.get('turn'), natural=mode == 'natural',
-                                                   read=query.get('read'))
+                                                   read=query.get('read'), own=query.get('own'))
                     said = (f'(agent reply, {len(reply)} characters)' if call.quoting else
                             '(answered from this call)' if call.question else reply)
                     delivery, call.delivery = call.delivery, None
@@ -210,6 +213,11 @@ class Gate:
                     async with call.line:
                         await call.open()
                     await send(voice, ANSWER, {'scene': call.scene()})
+                    if found := await call.since():
+                        news, said = found
+                        self.journal.write(call, event='news', answered=said)
+                        call.record(('phone', said))
+                        await send(voice, ANSWER, {'news': news, 'session': 0, 'said': said, 'scene': call.scene()})
                 except Exception:
                     # Each request still looks for itself.
                     return
@@ -229,6 +237,7 @@ class Gate:
                             continue
                         if news:
                             self.journal.write(call, event='news', answered=f'(agent reply, {len(news)} characters)')
+                            call.record(('phone', said))
                             await send(voice, ANSWER, {'news': news, 'session': watch['slot'], 'said': said, 'scene': call.scene()})
 
             async def outgoing():

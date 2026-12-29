@@ -958,13 +958,13 @@ class Drafts(test_sessions.RelayTests):
         self.fixture.panes, self.fixture.spots = [], dict(groups=['main', 'studio'], names=[])
         missing = '5 sessions are in no group that I can see.'
         self.assertEqual(await self.say(('list_groups', {})),
-                         f'2 groups.\nmain, 1 session.\nstudio, 1 session.\n{missing}')
+                         f'2 groups. {missing}\nmain, 1 session.\nstudio, 1 session.')
         self.assertIn('Session 6', await self.say(('sessions_in_group', {'group': 'Main'})))
         self.assertEqual(await self.say(('sessions_in_group', {'group': 'infra'})),
                          'I see no group called infra. There is main and studio.')
         self.fixture.grouped = {}
         self.assertEqual(await self.say(('list_groups', {})),
-                         '2 groups.\nmain, no sessions.\nstudio, no sessions.\n7 sessions are in no group that I can see.')
+                         '2 groups. 7 sessions are in no group that I can see.\nmain, no sessions.\nstudio, no sessions.')
         self.fixture.grouped = None
         self.assertNotIn('no group', await self.say(('list_groups', {})))
 
@@ -1009,7 +1009,7 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('Session 6', await self.say(('sessions_in_group', {'group': 'attic'})))
         # Two windows share a name, so neither speaks for the session. It has no group of its own here.
         self.fixture.grouped = {}
-        self.assertTrue((await self.say(('list_groups', {}))).endswith('shell is in no group that I can see.'))
+        self.assertIn('. shell is in no group that I can see.\n', await self.say(('list_groups', {})))
         self.assertIn('7 shell, claude, in no group that you can see', self.call.scene()['sessions'])
         # Only for telling. The recipient still comes from what the sessions themselves say.
         self.assertIn('could not find', await self.say(ask('garden', 'Run the tests.')))
@@ -1136,6 +1136,291 @@ class Drafts(test_sessions.RelayTests):
         await self.say(('answer', {'heard': 'What does it say?', 'session': 'main'}))
         self.assertEqual(self.call.scene()['messages'][-1]['from'], 'main')
         self.assertFalse(self.fixture.sent)
+
+    async def again(self, opened=True):
+        """Call back. The old call is over, whatever ended it."""
+        call = Call(self.ledger, self.channel, False, lambda: True)
+        if opened:
+            await call.open()
+        return call
+
+    def kept(self):
+        return self.root / 'calls' / 'last.json'
+
+    async def test_the_next_call_knows_how_the_last_one_ended(self):
+        self.busy_desk()
+        await self.call.open()
+        self.assertNotIn('before', self.call.scene())
+        await self.say(ask('spark', 'Write to the customer.', 'Tell spark to write to the customer.'))
+        await self.say(answer('Affirmative.'))
+        await self.call.poll(self.call.watches[self.call.target])
+        self.call.memory.save(self.call)
+        call = await self.again()
+        self.assertEqual(len(call.past['follow']), 1)
+        before = call.scene()['before']
+        self.assertEqual((before['it was about'], before['the last call ended'], before['not sent']), ('spark', 'just now', None))
+        self.assertEqual(before['talk'], [
+            'caller: Tell spark to write to the customer.', 'phone: To session 1, spark: Write to the customer. Shall I send it?',
+            'caller: Affirmative.', 'phone: Sent to spark. I will read its messages as they arrive.'])
+        self.assertIn('It arrived.', before['sent'][0]['status'])
+        # Nothing has changed, so nothing is said. No session is selected, and nothing waits for an agreement.
+        self.assertIsNone(await call.since())
+        self.assertIsNone(call.target)
+        self.assertIsNone(call.draft)
+        self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.'), call=call))
+        self.assertEqual(self.fixture.sent, ['Write to the customer.'])
+
+    async def test_a_new_call_starts_with_what_arrived_since(self):
+        self.busy_desk()
+        for name in ('spark', 'umbra', 'desk3'):
+            await self.say(ask(name, 'Go on.'))
+            await self.say(answer('Affirmative.'))
+        for watch in self.call.watches.values():
+            await self.call.poll(watch)
+        # One answered in the call. The caller heard that, and only something newer is news.
+        self.fixture.replies['desk3'] = 'I started.'
+        await self.say(('read_reply', {'session': 'desk3', 'which': 'last'}))
+        self.fixture.replies.update(spark='The letter is out. Shall I file it?', umbra=None)
+        call = await self.again()
+        words, talk = await call.since()
+        self.assertEqual(words, 'Since your last call, spark says: Shall I file it?')
+        self.assertEqual(talk, 'Since your last call, spark says: [its last message]')
+        self.assertEqual([(m['from'], 'older' in m) for m in call.scene()['messages']], [('spark', False)])
+        # Every session is still followed. An answer that comes during this call is read out.
+        self.assertEqual([(w['label'], w['told'], w['new']) for w in call.watches.values()],
+                         [('spark', True, True), ('umbra', True, False), ('desk3', False, False)])
+        self.fixture.replies['umbra'] = 'Done as well.'
+        watch = next(w for w in call.watches.values() if w['label'] == 'umbra')
+        self.assertIsNone(await call.poll(watch))
+        self.assertEqual(await call.poll(watch), 'New message from session 2. umbra says: Done as well.')
+        # Until the caller says something, a third call hears the same. The second may never have reached the ear.
+        call.record(('phone', talk))
+        call.memory.save(call)
+        self.assertEqual((await (await self.again()).since())[0], words + ' umbra says: Done as well.')
+
+    async def test_a_message_that_was_never_sent_is_named(self):
+        self.busy_desk()
+        await self.call.open()
+        await self.say(ask('umbra', 'Stop the import, but keep the file.'))
+        call = await self.again()
+        self.assertEqual(await call.since(), ('Your last message for umbra was not sent.',) * 2)
+        self.assertEqual(call.scene()['before']['not sent'], dict(to='umbra', message='Stop the import, but keep the file.'))
+        # Sending it now takes the same steps as any message.
+        self.assertIn('To session 2, umbra: Stop the import', await self.say(ask('umbra', 'Stop the import, but keep the file.'), call=call))
+        self.assertFalse(self.fixture.sent)
+        await self.say(answer('Affirmative.'), call=call)
+        self.assertEqual(len(self.fixture.sent), 1)
+        self.assertIsNone((await self.again()).scene()['before']['not sent'])
+        # A goodbye drops a waiting message on purpose.
+        call = await self.again()
+        self.assertIn('To session 2', await self.say(ask('umbra', 'Start over.'), call=call))
+        self.assertEqual(json.loads(self.kept().read_bytes())['unsent']['message'], 'Start over.')
+        await self.say(('hang_up', {'heard': 'Goodbye.'}), call=call)
+        self.assertIsNone(await (await self.again()).since())
+        for draft, words in ((phone.Draft('k', None, None, None, 'Stop.', 0, 0), 'Your last message was not sent.'),
+                             (phone.Draft('k', 'new', 't', 'harvest', 'Mow.', 0, 0, start=dict(agent='codex', group='garden', name='harvest')),
+                              'The new session harvest was not started.')):
+            self.assertEqual(draft.lost(), words)
+
+    async def test_a_stop_in_the_middle_of_sending_is_never_called_unsent(self):
+        self.busy_desk()
+        await self.call.open()
+        for start in (False, True):
+            seen = []
+
+            async def stopped(data, live):
+                # What the file says at the moment the message leaves.
+                if data['action'] in ('send', 'start'):
+                    seen.append(json.loads(self.kept().read_bytes()))
+                    raise asyncio.CancelledError
+                return await request(data, live)
+            request = self.channel.request
+            self.fixture.spots = dict(groups=['garden', 'infra', 'main', 'studio'], names=[])
+            self.assertIn('Shall I', await self.say(new('Mow.', 'garden', 'harvest') if start else ask('spark', 'Go on.')))
+            self.assertTrue(json.loads(self.kept().read_bytes())['unsent'])
+            with patch.object(self.channel, 'request', stopped), self.assertRaises(asyncio.CancelledError):
+                await self.say(answer('Affirmative.'))
+            self.call.busy = False
+            self.assertIsNone(seen[0]['unsent'])
+            self.assertRegex(seen[0]['sent'][-1][1]['status'], 'do not know whether|uncertain')
+        self.assertIsNone(await (await self.again()).since())
+
+    async def test_a_refused_message_leaves_no_trace_of_sending(self):
+        self.busy_desk()
+        await self.say(ask('spark', 'Go on.'))
+        request = self.channel.request
+
+        async def refusing(data, live):
+            return {'state': 'refused'} if data['action'] == 'send' else await request(data, live)
+        with patch.object(self.channel, 'request', refusing):
+            self.assertIn('Nothing was sent', await self.say(answer('Affirmative.')))
+        self.assertEqual(self.call.sent, [])
+        self.assertEqual(json.loads(self.kept().read_bytes())['unsent']['message'], 'Go on.')
+
+    async def test_what_is_kept_between_calls(self):
+        self.busy_desk()
+        self.fixture.replies['spark'] = 'The secret garden opens at nine.'
+        await self.say(('read_reply', {'session': 'spark', 'which': 'next'}))
+        await self.call.poll(self.call.watches[self.call.target])
+        await self.say(('read_reply', {'session': 'spark', 'which': 'full'}))
+        text = self.kept().read_text()
+        # No message of an agent, not even in the news of the next call.
+        self.assertNotIn('secret garden', text)
+        self.assertIn('[its last message]', text)
+        self.assertEqual(self.kept().stat().st_mode & 0o777, 0o600)
+        self.fixture.replies['spark'] = 'The secret garden is closed.'
+        call = await self.again()
+        call.record(('phone', (await call.since())[1]))
+        await self.say(('clarify', {'heard': 'Um.', 'reason': 'unclear'}), call=call)
+        self.assertNotIn('secret garden', self.kept().read_text())
+        # It stays small, and several short calls do not push each other out at once.
+        for _ in range(12):
+            await self.say(('clarify', {'heard': 'Um. ' * 200, 'reason': 'unclear'}), call=call)
+        past = json.loads(self.kept().read_bytes())
+        self.assertEqual(len(past['talk']), 16)
+        self.assertLess(len(self.kept().read_bytes()), 6000)
+        # Very long messages of this call push out the last call, not the call itself.
+        self.assertIn('before', call.scene())
+        call.sent = [dict(to='spark', message='x' * 4000, status='')] * 4
+        self.assertIn('before', call.scene())
+        call.notes = [{'from': 'spark', 'text': 'y' * 2000}] * 12
+        self.assertNotIn('before', call.scene())
+        third = await self.again()
+        await self.say(('clarify', {'heard': 'Hello.', 'reason': 'unclear'}), call=third)
+        talk = json.loads(self.kept().read_bytes())['talk']
+        self.assertEqual(([line for _, line in talk[-3:-1]], len(talk)), (['(a new call)', 'caller: Hello.'], 16))
+
+    async def test_nothing_said_outlives_seven_days_in_later_calls(self):
+        self.busy_desk()
+        await self.say(ask('spark', 'Paint the old fence.'))
+        await self.say(answer('Affirmative.'))
+        day = 86400
+        for age, kept in ((6.9, True), (7.1, False)):
+            past = json.loads(self.kept().read_bytes())
+            for kind in ('talk', 'sent'):
+                past[kind] = [[time.time() - age * day, entry] for _, entry in past[kind]]
+            # A later call, only a day ago, had kept the lines.
+            self.kept().write_text(json.dumps(dict(past, at=time.time() - day, about=None)))
+            call = await self.again()
+            self.assertEqual('old fence' in json.dumps(call.scene()), kept)
+            await self.say(('list_sessions', {'heard': 'List them.'}), call=call)
+            self.assertEqual('old fence' in self.kept().read_text(), kept)
+
+    async def test_a_message_sent_while_the_news_loads_is_still_followed(self):
+        self.busy_desk()
+        await self.say(ask('spark', 'Go on.'))
+        await self.say(answer('Affirmative.'))
+        await self.call.poll(self.call.watches[self.call.target])
+        self.call.memory.save(self.call)
+        self.fixture.replies['spark'] = 'Here is something newer.'
+        call = await self.again()
+        self.assertEqual(len(call.past['follow']), 1)
+        async with call.line:
+            # The caller was first. The look at the last call has to wait, and then leaves this session alone.
+            late = asyncio.create_task(call.since())
+            await asyncio.sleep(.01)
+            await self.say(ask('spark', 'Also water the plants.'), call=call)
+            await self.say(answer('Affirmative.'), call=call)
+            mine = call.watches[call.target]
+        self.assertIsNone(await late)
+        self.assertIs(call.watches[call.target], mine)
+
+    async def test_a_bad_or_old_memory_never_affects_a_call(self):
+        self.busy_desk()
+        await self.say(ask('spark', 'Go on.'))
+        good = json.loads(self.kept().read_bytes())
+        for bad in (b'', b'{', b'[]', b'{"at": 1}', json.dumps(dict(good, at=time.time() - 7 * 86400 - 5)).encode(), json.dumps(dict(good, at='x')).encode(),
+                    json.dumps(dict(good, at=time.time() + 600)).encode(), json.dumps(dict(good, follow=['x'])).encode(),
+                    json.dumps(dict(good, follow=[['x', None, True]])).encode(), json.dumps(dict(good, unsent={'to': 'spark'})).encode(),
+                    json.dumps(dict(good, talk=['caller: Hello.'])).encode(), json.dumps(dict(good, sent=None)).encode()):
+            self.kept().write_bytes(bad)
+            call = await self.again()
+            self.assertIsNone(call.past, bad)
+            self.assertIsNone(await call.since())
+            self.assertNotIn('before', call.scene())
+        # A session that is gone, and one that does not answer, are left out.
+        self.kept().write_text(json.dumps(dict(good, unsent=None, follow=[['gone', 'x', True], [self.call.catalog[0], 'x', True], [self.call.catalog[2], 'x', True]])))
+        call = await self.again()
+        request, broken = self.channel.request, self.call.catalog[0]
+
+        async def partly(data, live):
+            if data.get('target') == broken:
+                raise ConnectionError
+            return await request(data, live)
+        with patch.object(self.channel, 'request', partly):
+            self.assertRegex((await call.since())[0], '^Since your last call, mrktQA says: Shall I merge pull request 150')
+        self.assertEqual([w['label'] for w in call.watches.values()], ['mrktQA'])
+        # A folder that cannot be written costs nothing but the memory.
+        with patch.object(phone, 'save', side_effect=OSError):
+            self.assertIn('To session 2', await self.say(ask('umbra', 'Go on.'), call=call))
+        self.assertEqual([phone.ago(n) for n in (5, 60, 3599, 3600, 90000, 200000)],
+                         ['just now', '1 minute ago', '59 minutes ago', '1 hour ago', '1 day ago', '2 days ago'])
+
+    def test_what_the_caller_points_at_is_named_first(self):
+        given = dict(heard='Tell two to close the last one.', to='2', message='Close infra.')
+        plain = dialogue.decode('instruct', json.dumps(given), True)
+        # Whatever stands in this step, the request itself counts and nothing of the step goes on.
+        for points in ('the last one: infra', '', 'a\nb', 'x' * 3000, None, 7, ['infra']):
+            self.assertEqual(dialogue.decode('instruct', json.dumps(dict(given, points=points)), True), plain)
+        for extra in (dict(also='x'), dict(heard=None)):
+            with self.assertRaises(ValueError):
+                dialogue.decode('instruct', json.dumps(dict(given, **extra)), True)
+        request = dialogue.converse(['i'], {}, [('caller', 'Which groups?'), ('phone', '2 groups.\ngarden, 1 session.\ninfra, no sessions.')])
+        for tool in request['response']['tools']:
+            if tool['name'] in ('instruct', 'start_session'):
+                names = list(tool['parameters']['properties'])
+                self.assertLess(names.index('points'), names.index('message'))
+        # What the phone said last stands right before the new words, in lines, as data.
+        note, new = request['response']['input'][-2:]
+        self.assertEqual((note['role'], new['type']), ('system', 'item_reference'))
+        self.assertIn('["2 groups.", "1 of 2: garden, 1 session.", "2 of 2, the last: infra, no sessions."]', note['content'][0]['text'])
+        for said, seen in (('Session 4 codex desk3\nSession 6 claude deskC', ['1 of 2: Session 4 codex desk3', '2 of 2, the last: Session 6 claude deskC']),
+                           ('1 group.\ngarden, 1 session.', ['1 group.', '1 of 1, the last: garden, 1 session.']), ('In infra are spark and umbra.', ['In infra are spark and umbra.']),
+                           ('umbra says: [its last message]', None), ('[the overview]', None)):
+            self.assertEqual(dialogue.just([('phone', 'Hello.'), ('phone', said), ('caller', 'Hm.')]), seen)
+        self.assertIsNone(dialogue.just([('caller', 'Hm.')]))
+        # A waiting message takes that place. At the start of a call there is nothing to add.
+        waiting = dialogue.converse(['i'], {}, [('phone', 'Shall I send it?')], dict(session=2, name='spark', message='Go.'))
+        self.assertNotIn('last thing the phone said', json.dumps(waiting))
+        self.assertNotIn('last thing the phone said', json.dumps(dialogue.converse(['i'], {}, [])))
+
+    async def test_a_state_from_before_the_message_is_forgotten(self):
+        self.busy_desk()
+        await self.call.open()
+        self.assertIn('spark is finished', self.call.scene()['now'])
+        await self.say(ask('spark', 'Run the tests.'))
+        await self.say(answer('Affirmative.'))
+        # Its window still shows the earlier work as finished, also when the phone looks again.
+        waits = 'spark has not answered the last message to it yet, so it is unknown whether that is done'
+        self.assertIn(waits, self.call.scene()['now'])
+        await self.say(('overview', {'group': 'all'}))
+        self.assertIn(waits, self.call.scene()['now'])
+        self.assertIn('umbra is working', self.call.scene()['now'])
+        self.fixture.panes[0] = ('spark', 'garden', 'working unread')
+        await self.say(('overview', {'group': 'all'}))
+        self.assertIn('spark is working', self.call.scene()['now'])
+        # With its answer the state counts again.
+        self.fixture.panes[0] = ('spark', 'garden', 'unread')
+        watch = self.call.watches[self.call.target]
+        for text in ('Starting.', 'All green.', 'All green.'):
+            self.fixture.replies['spark'] = text
+            await self.call.poll(watch)
+        await self.say(('overview', {'group': 'all'}))
+        self.assertIn('spark is finished', self.call.scene()['now'])
+
+    async def test_the_voice_knows_that_a_message_still_waits(self):
+        self.busy_desk()
+        await self.say(ask('spark', 'Delete the empty groups.'))
+        self.assertEqual(await self.say(('answer', {'heard': 'Can you not do that yourself?', 'session': 'none'})), '')
+        self.assertTrue(self.call.question)
+        self.assertEqual(self.call.scene()['draft'], 'For spark: Delete the empty groups. (not sent yet)')
+        self.assertIn('takes an agent', dialogue.VOICE)
+        # The first step sees the message once, in its own place.
+        request = json.dumps(dialogue.converse(['i'], self.call.scene(), [], dict(session=1, name='spark', message='Delete the empty groups.')))
+        self.assertEqual(request.count('Delete the empty groups.'), 1)
+        self.assertIn('Shall I send it', await self.say(answer('Affirmative.'), read=None))
+        self.assertIn('Sent to spark', await self.say(answer('Affirmative.')))
+        self.assertNotIn('draft', self.call.scene())
 
     async def test_waiting_windows_are_a_sentence(self):
         self.fixture.panes = [('spark', 'garden', 'waiting working'), ('umbra', 'main', 'unread'), ('shell', 'main', '')]
@@ -1491,6 +1776,18 @@ class Speech(unittest.IsolatedAsyncioTestCase):
                 old.write_text('{}')
                 journal.prune()
                 self.assertEqual(old.exists(), kept)
+            # The end of the last call goes with it, and older lines that a later call had kept go before that.
+            last, now = path.with_name('last.json'), time.time()
+            for call, line, kept in ((0, 6.9, True), (6.9, 6.9, True), (0, 7.1, False), (7.1, 7.1, None)):
+                last.write_text(json.dumps(dict(at=now - call * 86400, talk=[[now - line * 86400, 'caller: Old.'], [now - call * 86400, 'caller: New.']],
+                                                about=None, sent=[], unsent=None, follow=[])))
+                journal.prune()
+                self.assertEqual(last.exists(), kept is not None)
+                if kept is not None:
+                    self.assertEqual(('Old.' in last.read_text(), 'New.' in last.read_text()), (kept, True))
+            last.write_text('{')
+            journal.prune()
+            self.assertFalse(last.exists())
             # A full disk or bad path must not end the call.
             blocked = Path(tmp) / 'file'
             blocked.write_text('')

@@ -175,6 +175,10 @@ async def main():
                 return await original('127.0.0.1', audio.sockets[0].getsockname()[1], **kwargs)
             asyncio.open_connection = redirect
             for leg, script in job['calls']:
+                if leg == 'meanwhile':
+                    # What the agents wrote between two calls.
+                    fixture.replies.update(script)
+                    continue
                 note('dial', leg=leg)
                 reader, writer = await original('127.0.0.1', pbx.sockets[0].getsockname()[1])
                 await send(writer, 1, uuid.UUID(doors[leg]).bytes)

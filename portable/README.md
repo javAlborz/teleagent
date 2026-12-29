@@ -440,6 +440,8 @@ Leave the setting unset or empty to keep the usual behavior.
 | “Read the rest” or “read the full reply” | Continues a long reply, or reads all of it. |
 | “Read my part”, “what was the last sentence?” or “what does it mean by that?” | Answers from what the agent wrote. “My part” is what the agent asks of you. |
 | “Would you do my part?” or “do what it suggested” | Writes that out as an instruction. |
+| “Tell garden to close the last two”, after a list | Writes the message with the names from that list, because the agent has not heard it. |
+| “Can't you do that yourself?” while a message waits | Answers, and the message goes on waiting. The phone can look, read, pass on and start a session. All other work takes an agent. |
 | “Send it a message” | Asks “What should I tell it?” and takes your next sentence as the message. |
 | “Start a new Codex session in garden, call it harvest, and let it fix the login page” | “New codex session in garden, called harvest. Its first task: Fix the login page. Shall I start it?” |
 | “Tell me when session two answers” | Reads its new messages as they arrive. |
@@ -447,6 +449,7 @@ Leave the setting unset or empty to keep the usual behavior.
 | “List sessions” or “find desk C” | Reads every session by name, or finds one as you say it. |
 | “List my groups” | Reads every group, also those without a session, and says which sessions have none. |
 | “Is that all?”, “which of those are Claude?” or “did my message arrive?” | Answers from the call so far. |
+| “Did it finish?” or “send that after all” at the start of a new call | Goes on from the [last call](#the-last-call). |
 | “Goodbye” | Ends the call. Other sounds do not. |
 
 After sending, the phone checks that session every three seconds until the
@@ -537,6 +540,24 @@ A speakerphone returns the phone's own voice. While it speaks and for one
 second after, the `natural` profile passes on only sound clearly louder than
 that echo, so the phone does not interrupt itself. You can still talk over
 it. With a very loud speaker, wait for the end of the sentence.
+
+#### The last call
+
+A new call goes on where the last one ended. After the greeting it says what the
+sessions you were waiting for have written since, one sentence each, and whether
+your last message was not sent because the call ended first. It then follows
+those sessions again. It says nothing if nothing is new. Nothing is selected and
+no message waits for your “affirmative”: to send the earlier one, ask for it, and
+the phone reads it to you again.
+
+For this the controller keeps one file, `/state/calls/last.json`, next to the
+call journal and with the same rules. It holds the last sixteen lines of the
+talk, the last five messages you sent, one that was not sent, and a digest of
+the last message of up to five sessions. It holds no message of an agent, but
+the phone's own answers can retell one. Each line and message is dropped after
+seven days, also when later calls keep the file. A message is noted as possibly
+sent before it leaves, so the phone never calls it unsent after a crash. If the
+file is missing or damaged, the call starts without it.
 
 #### Call journal
 
