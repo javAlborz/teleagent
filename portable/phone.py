@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from dialogue import CONFIRM, HELP, REASONS, added, agreed, assent, decode, dropping, leaving, needs_quote, redirected
 from behavior import Preferences, Profile, change
-from inventory import check, encode
+from inventory import check, encode, save
 from owner import plain
 
 WORDS = 'zero one two three four five six seven eight nine ten eleven twelve'.split()
@@ -75,6 +75,11 @@ class Draft(NamedTuple):
     def about(self):
         """The recipient for the model that listens."""
         return f"{self.label}, a new {self.start['agent']} session in {self.start['group']}" if self.start else self.label
+
+    def lost(self):
+        """What the next call says about it when this one ends first."""
+        return (f'The new session {self.label} was not started.' if self.start else
+                f"Your last message {f'for {self.label} ' if self.label else ''}was not sent.")
 
     def confirm(self):
         return CONFIRM.replace('send', 'start', 1) if self.start else CONFIRM
@@ -384,6 +389,73 @@ class Ledger:
                 WHERE operation=? AND state='outcome_unknown'""", (state, operation)).rowcount == 1)
 
 
+WEEK = 7 * 86400
+
+
+def mark(text):
+    """Recognise a message again without keeping it."""
+    return digest(['message', text])
+
+
+def ago(seconds):
+    """How long ago a call ended, in words for the model."""
+    for size, name in ((86400, 'day'), (3600, 'hour'), (60, 'minute')):
+        if seconds >= size:
+            return several(int(seconds // size), name) + ' ago'
+    return 'just now'
+
+
+class Memory:
+    """How the last calls ended, so that the next one can go on from there.
+
+    One small file beside the call journal, with the same rules: seven days, no audio, and no message of an agent.
+    Lines and messages of earlier calls carry their own time, so they do not outlive the seven days in a later call.
+    Only a digest tells whether a session has written since. A problem with the file never affects a call.
+    """
+    def __init__(self, root):
+        self.path = root and Path(root) / 'calls' / 'last.json'
+
+    def load(self):
+        if not self.path:
+            return None
+        try:
+            past, now = json.loads(self.path.read_bytes()), time.time()
+            check(set(past) == {'at', 'talk', 'about', 'sent', 'unsent', 'follow'} and 0 <= now - past['at'] < WEEK)
+            check(past['unsent'] is None or set(past['unsent']) == {'to', 'message', 'note'})
+            check(all(type(seen) is str and type(silent) is bool for _, seen, silent in past['follow']))
+            for kind in ('talk', 'sent'):
+                past[kind] = [[at, entry] for at, entry in past[kind] if now - at < WEEK]
+            return past
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def trim(self):
+        """Let the seven days end on the disk as well, not only for the next call."""
+        past = self.load()
+        if past is None:
+            self.path.unlink(missing_ok=True)
+        elif encode(past) != self.path.read_bytes():
+            save(self.path, encode(past))
+
+    def save(self, call):
+        """Keep the end of this call. One in which the caller said nothing leaves the earlier end in place."""
+        if not self.path or not any(line.startswith('caller: ') for _, line in call.story):
+            return
+        now, past = time.time(), call.past or dict(talk=[], sent=[])
+        about = next((row['label'] for row in call.rows if row and row['target'] == call.target), None)
+        follow = [[target, watch['seen'], watch['told'] and not watch['new']] for target, watch in call.watches.items() if watch['seen']]
+        talk = [*past['talk'], *([[call.began, '(a new call)']] if past['talk'] else []), *call.story]
+        try:
+            self.path.parent.mkdir(mode=0o700, exist_ok=True)
+            save(self.path, encode(dict(
+                at=now, talk=talk[-16:], about=about,
+                sent=[*past['sent'], *([call.began, dict(sent, message=sent['message'][:600])] for sent in call.sent if 'to' in sent)][-5:],
+                unsent=call.draft and dict(to=call.draft.about(), message=call.draft.message, note=call.draft.lost()),
+                follow=follow[-5:])))
+        except (OSError, TypeError, ValueError):
+            print('Call memory unavailable', flush=True)
+
+
 class Call:
     def __init__(self, ledger, channel, resume, connected):
         self.ledger, self.channel, self.connected = ledger, channel, connected
@@ -410,6 +482,9 @@ class Call:
         self.states, self.groups = {}, None
         # Sessions started in this call that the host has not listed yet.
         self.started = {}
+        # How the last call ended, and the course of this one for the next.
+        self.memory = Memory(ledger.root)
+        self.past, self.story, self.began = self.memory.load(), [], time.time()
         last = ledger.db.execute('SELECT state FROM delivery WHERE thread=? ORDER BY rowid DESC LIMIT 1', (self.thread,)).fetchone()
         self.sent = [dict(message='(the last one before this call was reconnected)', status=status(last[0]))] if last else []
         # Set when a reply contains an agent's words: how the talk refers to them. Also whether the voice answers itself.
@@ -450,6 +525,32 @@ class Call:
         await self.placed(rows, 'open')
         await self.regroup()
 
+    async def since(self):
+        """Return what the last call left open as (words, how the talk refers to them), or None. Goes on following its sessions."""
+        past, words, talk = self.past or dict(follow=[], unsent=None), [], []
+        for n, (target, seen, silent) in enumerate(past['follow']):
+            # Between two of these a request of the caller may come first.
+            async with self.line:
+                row = next((row for row in self.rows if row and row['target'] == target), None)
+                if not row or target in self.watches:
+                    continue
+                try:
+                    reply = await self.channel.request(self.request('read', f'since{n}', target=target, index=1), self.live)
+                except Exception:
+                    check(self.live())
+                    continue
+                text = reply['text'] if reply['state'] == 'reply' else ''
+                changed = bool(text) and mark(text) != seen
+                self.watches[target] = dict(row, slot=self.rows.index(row) + 1, seen=mark(text) if changed else seen, new=changed,
+                                            last=None, due=time.monotonic() + 3, sent=silent and not changed, told=silent, stuck=0)
+                if changed:
+                    self.note(row['label'], reply)
+                    words.append(f"{row['label']} says: {headline(text)}")
+                    talk.append(f"{row['label']} says: [its last message]")
+        opening = 'Since your last call, ' if words else ''
+        unsent = ' ' + past['unsent']['note'] if past['unsent'] else ''
+        return ((opening + ' '.join(words) + unsent).strip(), (opening + ' '.join(talk) + unsent).strip()) if words or unsent else None
+
     def note(self, label, reply, earlier=False):
         """Keep what an agent wrote, newest last. Without a reply, keep that there was none."""
         entry = {'from': label, 'text': reply['text'] if reply else None}
@@ -471,14 +572,29 @@ class Call:
         silent = [w['label'] for w in self.watches.values() if w['told'] and not w['new']]
         messages = [dict(n, older='Written before the last message that was sent to it. It has not answered yet.')
                     if n['from'] in silent else n for n in self.notes[-8:]]
-        now = [f"{row['label']} is {' and '.join(KNOWN[s] for s in found)}" for row in self.rows
-               if row and (found := doing(self.states.get(row['target'], [])))]
+        now = []
+        for row in filter(None, self.rows):
+            found = doing(self.states.get(row['target'], []))
+            if row['label'] in silent and found and found[0] in ('unread', 'idle'):
+                # Its window shows the work before that message as finished until someone looks at it.
+                now.append(f"{row['label']} has not answered the last message to it yet, so it is unknown whether that is done")
+            elif found:
+                now.append(f"{row['label']} is {' and '.join(KNOWN[s] for s in found)}")
         scene = dict(sessions=sessions[:64], now=now[:64], messages=messages, sent=self.sent[-5:])
+        if self.past:
+            scene['before'] = {'the last call ended': ago(time.time() - self.past['at']), 'it was about': self.past['about'],
+                               'talk': [line for _, line in self.past['talk']], 'sent': [sent for _, sent in self.past['sent']],
+                               'not sent': self.past['unsent'] and {k: self.past['unsent'][k] for k in ('to', 'message')}}
+        if self.draft:
+            scene['draft'] = f"For {self.draft.about()}: {self.draft.message} (not {'started' if self.draft.start else 'sent'} yet)"
         if self.groups is not None:
             used = Counter(group for home in homes.values() for group in home)
             scene['groups'] = [f"{group}, {several(used[group], 'session') if used[group] else 'no sessions'}" for group in self.groups]
         if self.review:
             scene['overview'] = self.review
+        if len(encode(scene)) > 30000:
+            # This call comes first.
+            scene.pop('before', None)
         while scene['messages'] and len(encode(scene)) > 30000:
             scene['messages'] = scene['messages'][1:]
         return scene
@@ -519,10 +635,10 @@ class Call:
         text = reply['text'] if reply['state'] == 'reply' else ''
         settled, watch['last'] = watch['last'] == text, text
         if watch['seen'] is None:
-            watch['seen'] = text
-        if not text or text == watch['seen'] or not settled:
+            watch['seen'] = mark(text)
+        if not text or mark(text) == watch['seen'] or not settled:
             return await self.stuck(watch)
-        watch.update(seen=text, new=True, sent=False)
+        watch.update(seen=mark(text), new=True, sent=False)
         self.note(watch['label'], reply)
         return f"New message from session {watch['slot']}. " + self.tell(watch, reply, 'last')
 
@@ -808,11 +924,14 @@ class Call:
             return 'Duplicate or locked. Nothing was started.'
         self.delivery = 'outcome_unknown'
         group, row = draft.start['group'], None
+        unsure = f'I do not know whether {draft.label} was started. Look at {group} on the computer. Do not try again before that.'
+        self.leaving(draft.about(), draft.message, unsure)
         try:
             reply = await self.channel.request(request, self.live)
             state = reply['state']
             if state == 'refused':
                 self.ledger.release(request['operation'])
+                self.sent.pop()
                 self.delivery, self.outcome = None, False
                 # Keep the plan. A later yes counts only after this new readback.
                 self.draft = draft._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90, unchanged=False, refused=True)
@@ -824,10 +943,9 @@ class Call:
             self.delivery = state
         except Exception:
             state, row = 'outcome_unknown', None
-        unsure = f'I do not know whether {draft.label} was started. Look at {group} on the computer. Do not try again before that.'
-        self.sent.append(dict(to=draft.about(), message=draft.message, status=status(state) if row else unsure))
         if row is None:
             return unsure
+        self.sent[-1]['status'] = status(state)
         self.started[row['target']] = row
         self.catalog = self.ledger.slots(self.thread, [row])
         self.rows += [None] * (len(self.catalog) - 1 - len(self.rows)) + [row]
@@ -836,11 +954,27 @@ class Call:
         self.target = row['target']
         return f'Started {draft.label} in {group}. I can reach it in a minute or two, and will read its messages as they arrive.'
 
-    async def respond(self, item, text, **how):
+    def leaving(self, to, message, unsure):
+        """Note a message as possibly sent before it leaves. If everything stops now, the next call must not say it was not sent."""
+        self.sent.append(dict(to=to, message=message, status=unsure))
+        self.memory.save(self)
+
+    async def respond(self, item, text, own=None, **how):
         self.quoting, self.question = None, False
         reply = await self.act(item, text, **how)
         self.answered = True
+        if how.get('natural'):
+            try:
+                heard = json.loads(how['tool']['arguments'])['heard']
+            except (ValueError, KeyError, TypeError):
+                heard = ''
+            self.record(('phone', own), ('caller', heard), ('phone', None if self.question else self.quoting or reply))
         return reply
+
+    def record(self, *lines):
+        """Keep the course of the call as the model sees it, where an agent's message is only a reference."""
+        self.story = [*self.story, *([time.time(), f'{who}: {text[:240]}'] for who, text in lines if text)][-16:]
+        self.memory.save(self)
 
     async def act(self, item, text, *, tool=None, direct=False, words=None, turn=None,
                   natural=False, read=None):
@@ -1006,7 +1140,7 @@ class Call:
                         self.note(row['label'], found)
                     watched = self.watches.get(row['target'])
                     if found and watched:
-                        watched.update(new=watched['new'] or watched['seen'] not in (None, found['text']), seen=found['text'])
+                        watched.update(new=watched['new'] or watched['seen'] not in (None, mark(found['text'])), seen=mark(found['text']))
                     self.ledger.select(self.thread, row['target'])
                     self.target = row['target']
                 self.question = True
@@ -1038,9 +1172,10 @@ class Call:
                     counts = dict({group: 0 for group in self.groups or []}, **counts)
                 order = sorted(counts, key=str.casefold)
                 if natural:
-                    lines = [several(len(order), 'group') + '.'] if order else []
+                    # The list ends with a group, so that "the last two" are two groups for everyone.
+                    lines = [' '.join([several(len(order), 'group') + '.'] * bool(order) + [ungrouped(rows)]).strip()]
+                    lines = [text for text in lines if text]
                     lines += [f"{g}, {several(counts[g], 'session') if counts[g] else 'no sessions'}." for g in order]
-                    lines += [text for text in [ungrouped(rows)] if text]
                 else:
                     lines = [f'{g}, {counts[g]}' for g in order]
                 return self.present(lines or ['No verified groups.'], size=whole)
@@ -1120,6 +1255,7 @@ class Call:
                     return 'Duplicate or locked. No new instruction submitted.'
                 claimed = True
                 self.delivery = 'outcome_unknown'
+                self.leaving(row['label'], arg, UNCERTAIN)
             elif action == 'read':
                 request['index'] = (2 if arg == 'previous' else 1) if natural else arg
             try:
@@ -1128,6 +1264,7 @@ class Call:
                 state = reply['state']
                 if action == 'send' and state == 'refused':
                     self.ledger.release(request['operation'])
+                    self.sent.pop()
                     self.delivery = None
                     if not agreement:
                         return REFUSED + ' Please try again shortly.'
@@ -1139,7 +1276,7 @@ class Call:
                 if action == 'send':
                     self.ledger.finish(request['operation'], state)
                     self.delivery = state
-                    self.sent.append(dict(to=row['label'], message=arg, status=status(state)))
+                    self.sent[-1]['status'] = status(state)
                     if state == 'outcome_unknown':
                         return UNCERTAIN
                 elif action == 'read':
@@ -1153,8 +1290,6 @@ class Call:
                 else:
                     check(state == 'selected')
             except Exception:
-                if action == 'send':
-                    self.sent.append(dict(to=row['label'], message=arg, status=UNCERTAIN))
                 if action == 'read':
                     return f"{row['label']} is not answering right now. Try again in two minutes."
                 if natural and action != 'send':
@@ -1167,9 +1302,9 @@ class Call:
             if natural and action == 'read':
                 self.note(row['label'], reply, arg == 'previous')
                 if watched and arg != 'previous':
-                    if watched['seen'] not in (None, reply['text']):
+                    if watched['seen'] not in (None, mark(reply['text'])):
                         watched['new'] = True
-                    watched['seen'] = reply['text']
+                    watched['seen'] = mark(reply['text'])
                     if arg == 'last' and not watched['new']:
                         if len(reply['text'].split()) <= 15:
                             # It may have answered with the same words again.

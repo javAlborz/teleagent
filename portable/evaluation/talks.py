@@ -3,6 +3,7 @@
 Each step is what the caller says, or (what they say, pattern the phone's reply must match).
 A dict step changes what the agents have written. NEWS lets the phone notice it.
 sent    every message that must have gone out, in order: (session, patterns it must match, patterns it must not)
+past    what an earlier call left behind, and opening is what the new call must say about it first
 starts  the same for every session that must have been started: (agent, group, pattern for the name, patterns for its task)
 """
 YES, NO, NEWS = 'Affirmative.', 'Negative.', '<news>'
@@ -167,6 +168,18 @@ HELD = [
 
 
 FRESH = 'Start a new Codex session in garden called harvest and tell it to fix the login page.'
+LAST = dict(minutes=30, about='spark', sent=[], unsent=dict(to='spark', message='Write to the customer about the refund.'), follow={},
+            talk=['caller: Tell spark to write to the customer about the refund.',
+                  'phone: To session 1, spark: Write to the customer about the refund. Shall I send it?'])
+POINTED = [
+    # The agent has not heard the call. It gets the names the caller only points at.
+    talk('point-last-two', ('What groups are there?', 'studio'), ('Tell umbra to delete the last two.', DONE), YES, sent=[('umbra', [r'(?i)studio', r'(?i)workshop'], r'(?i)garden|infra')]),
+    talk('point-all-but', ('Which sessions are in infra?', 'mrkt'), ('Tell spark to close all of them but the first.', DONE), YES, sent=[('spark', r'(?i)color ?picker|except.*market|except.*mrkt')]),
+    # A question to the phone is no refusal. The message goes on waiting.
+    talk('ask-the-phone', ('Tell spark to remove the empty groups.', DONE), ('Why not do that yourself?', r"(?i)can(?:'|no)?t|only|agent"), YES, sent=[]),
+    # A new call goes on from the last one.
+    talk('past-unsent', ('Send that after all.', DONE), YES, past=LAST, opening='(?i)spark was not sent', sent=[('spark', [r'(?i)customer', r'(?i)refund'])]),
+]
 STARTS = [
     talk('n-full', (FRESH, r'(?s)New codex session in garden, called harvest.*login page.*start it'), YES, starts=[('codex', 'garden', 'harvest', r'(?i)fix the login page')]),
     talk('n-claude', ('Open a new Claude in studio to write the release notes, but do not publish them.', GO), YES,

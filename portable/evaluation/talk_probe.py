@@ -16,7 +16,7 @@ for name, text in json.loads(SOURCES).items():
 import dialogue
 from inventory import check
 from owner import Owner, validate_request
-from phone import Call, Ledger
+from phone import Call, Ledger, mark
 exec(FIXTURE)
 URL = 'wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1'
 WORST = 0.06
@@ -62,6 +62,22 @@ async def play(ws, case):
         ledger = Ledger(Path(tmp) / 'phone.db')
         call = Call(ledger, Channel(Owner('1' * 64, fixture.rpc, fixture.starter)), False, lambda: True)
         await call.open()
+        if past := case.get('past'):
+            # What an earlier call left behind. The first call here only tells the reference of each session.
+            at = time.time() - 60 * past['minutes']
+            follow = [[next(r['target'] for r in call.rows if r and r['label'] == name),
+                       mark(fixture.replies[name] if state == 'same' else state), True] for name, state in past['follow'].items()]
+            unsent = past['unsent'] and dict(past['unsent'], note=f"Your last message for {past['unsent']['to']} was not sent.")
+            call.memory.path.parent.mkdir()
+            call.memory.path.write_text(json.dumps(dict(at=at, about=past['about'], unsent=unsent, follow=follow, talk=[[at, line] for line in past['talk']],
+                                                        sent=[[at, sent] for sent in past['sent']])))
+            call = Call(ledger, call.channel, False, lambda: True)
+            await call.open()
+            check(call.past)
+            found = await call.since()
+            if found:
+                talk.append(('phone', found[1]))
+            rows.append(dict(say='<opening>', reply=found[0] if found else ''))
         for n, step in enumerate(case['steps'], 1):
             if 'say' not in step:
                 fixture.replies.update(step)
@@ -82,7 +98,7 @@ async def play(ws, case):
             try:
                 tool = dialogue.completed(done, True)
             except (ValueError, KeyError, TypeError):
-                rows.append(dict(say=step['say'], broken=json.dumps(done['output'])[:600]))
+                rows.append(dict(say=step['say'], broken=json.dumps(done['output'])[:4000]))
             if tool:
                 reply = await call.respond(f'i{n}', None, tool=tool, natural=True, turn=n, words=step['say'], read=read)
                 talk.append(('caller', json.loads(tool['arguments'])['heard']))
