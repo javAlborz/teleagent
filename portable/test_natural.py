@@ -1115,6 +1115,28 @@ class Drafts(test_sessions.RelayTests):
         self.assertIn('mrktQA in infra needs you and is still working.', self.call.scene()['overview'])
         self.assertFalse(self.fixture.sent)
 
+    async def test_a_question_about_a_group_is_not_about_one_session(self):
+        self.busy_desk()
+        self.fixture.spots = dict(groups=['garden', 'infra', 'main', 'studio', 'workshop'], names=[])
+        await self.call.open()
+        self.call.target = before = self.call.rows[0]['target']
+        for name in ('main', 'Main', 'the main group', 'workshop', 'claude', 'codex sessions', 'Claude agents'):
+            self.call.review = None
+            self.assertEqual(await self.say(('answer', {'heard': 'What are the ones in there called?', 'session': name})), '', name)
+            self.assertTrue(self.call.question)
+            self.assertIn('mrktQA in infra needs you', self.call.scene()['overview'], name)
+            # It does not change which session the call is about.
+            self.assertEqual(self.call.target, before)
+        # Half a session name is still a question back, and an unknown name is still unknown.
+        self.fixture.labels = ['phoneA', 'phoneB', 'main']
+        self.fixture.grouped = {}
+        self.assertIn('Ask again with the number.', await self.say(('answer', {'heard': 'What does it say?', 'session': 'phone'})))
+        self.assertIn('could not find', await self.say(('answer', {'heard': 'What does it say?', 'session': 'zebra'})))
+        # A session called main comes before the group.
+        await self.say(('answer', {'heard': 'What does it say?', 'session': 'main'}))
+        self.assertEqual(self.call.scene()['messages'][-1]['from'], 'main')
+        self.assertFalse(self.fixture.sent)
+
     async def test_waiting_windows_are_a_sentence(self):
         self.fixture.panes = [('spark', 'garden', 'waiting working'), ('umbra', 'main', 'unread'), ('shell', 'main', '')]
         both = 'spark in garden is waiting for you and is working.'

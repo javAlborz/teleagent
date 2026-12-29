@@ -547,6 +547,14 @@ class Call:
         self.states = {target: window['states'] for target, window in mates.items()}
         return mates
 
+    def crowd(self, name):
+        """Whether a name stands for a group or a kind of agent. A session with that name comes first."""
+        short = re.sub(r'\b(?:the|my|all|agent|session|group)s?\b', ' ', name.casefold())
+        rows, wanted = [row for row in self.rows if row], {flat(name), flat(short)} - {''}
+        places = [self.groups or [], *self.places.values(), *(row['groups'] for row in rows)]
+        return (not wanted & {flat(row['label']) for row in rows}
+                and bool(wanted & {flat(word) for word in [*sum(places, []), *(row['provider'] for row in rows)]}))
+
     async def placed(self, rows, item):
         """Add the group of its window where a session has none of its own."""
         windows = (await self.channel.request(self.request('windows', item), self.live))['windows']
@@ -950,8 +958,9 @@ class Call:
                 elif action == 'read' and arg != 'rest':
                     return 'Which session should I read?'
             # At the start of a call nothing is known yet, so any question needs that look.
-            if action == 'answer' and (slot == 'all' or slot is None and self.target is None and not self.answered):
-                # A question about every session. Look first, then answer it in the phone's own words.
+            if action == 'answer' and (slot is None and self.target is None and not self.answered
+                                       or type(slot) is str and (slot == 'all' or self.crowd(slot))):
+                # A question about several sessions. Look first, then answer it in the phone's own words.
                 await self.overview(item, None)
                 self.quoting, self.question = None, True
                 return ''
