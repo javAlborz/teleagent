@@ -1,5 +1,6 @@
 *
 !pbx
+!audiosocket
 !inventory.py
 !controller.py
 !voice.py

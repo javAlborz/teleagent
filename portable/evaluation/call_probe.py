@@ -18,7 +18,7 @@ for name, text in json.loads(SOURCES).items():
     sys.modules[name] = module
     exec(compile(text, module.__file__, 'exec'), module.__dict__)
 import media, voice
-from frames import frame, send
+from frames import MS, SOUND, frame, send
 from inventory import check
 from owner import Owner, validate_request
 exec(FIXTURE)
@@ -84,17 +84,17 @@ class Handset:
         self.reader, self.writer = reader, writer
         self.queue, self.last, self.heard, self.closed = bytearray(), None, 0, False
         # A speakerphone feeds the phone's own voice back, late and quieter.
-        self.echo = collections.deque([bytes(320)] * int(job.get('echo_ms', 200) / 20))
+        self.echo = collections.deque([bytes(20 * MS)] * int(job.get('echo_ms', 200) / 20))
         self.fresh = collections.deque()
 
     async def listen(self):
         try:
             while True:
                 kind, data = await frame(self.reader)
-                if kind == 0x10 and job.get('echo'):
+                if kind == SOUND and job.get('echo'):
                     self.fresh.append(audioop.mul(data, 2, job['echo']))
                 # The phone also sends its silence.
-                if kind == 0x10 and any(data):
+                if kind == SOUND and any(data):
                     if self.last is None or time.monotonic() - self.last > 0.6:
                         note('phone starts talking')
                     self.last, self.heard = time.monotonic(), self.heard + 1
@@ -105,12 +105,12 @@ class Handset:
     async def microphone(self):
         due = time.monotonic()
         while True:
-            block, self.queue = bytes(self.queue[:320]), self.queue[320:]
-            block = block.ljust(320, b'\0')
+            block, self.queue = bytes(self.queue[:20 * MS]), self.queue[20 * MS:]
+            block = block.ljust(20 * MS, b'\0')
             if job.get('echo'):
-                self.echo.append(self.fresh.popleft() if self.fresh else bytes(320))
+                self.echo.append(self.fresh.popleft() if self.fresh else bytes(20 * MS))
                 block = audioop.add(block, self.echo.popleft(), 2)
-            await send(self.writer, 0x10, block)
+            await send(self.writer, SOUND, block)
             due += .020
             await asyncio.sleep(max(0, due - time.monotonic()))
 
@@ -135,7 +135,8 @@ class Handset:
             action['fixture'].replies.update(action['replies'])
         if 'clip' in action and not self.closed:
             note('caller', says=action['says'])
-            self.queue.extend(audioop.ulaw2lin(base64.b64decode(action['clip']), 2))
+            clip = audioop.ulaw2lin(base64.b64decode(action['clip']), 2)
+            self.queue.extend(audioop.ratecv(clip, 2, 1, 8000, 24000, None)[0])
             while self.queue and not self.closed:
                 await asyncio.sleep(.01)
             note('caller done')

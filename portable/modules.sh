@@ -1,6 +1,7 @@
 #!/bin/bash
 # Keep the signed Ubuntu binaries, original source/version and license. Install
 # a distinctly named subset with no Lua dialplan or Lua runtime dependency.
+# Only the two AudioSocket modules are built here. See audiosocket/README.md.
 set -euo pipefail
 export SOURCE_DATE_EPOCH=1797408000
 cd /tmp
@@ -22,6 +23,7 @@ for file in "$modules"/*.so; do
     fi
 done
 [[ ! -e "$modules/pbx_lua.so" ]]
+install -m 0644 /opt/audiosocket/{res,chan}_audiosocket.so "$modules/"
 [[ $(find "$modules" -name '*.so' | wc -l) == $(grep -c '^load=' /opt/modules.conf) ]]
 sed -i -e 's/^Package: asterisk-modules$/Package: teleagent-asterisk-modules/' \
        -e '/^Depends:/s/, liblua5.1-0,/,/' \

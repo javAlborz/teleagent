@@ -48,6 +48,7 @@ media_encryption_optimistic=no
 auth=phone
 aors=1001
 disallow=all
+allow=opus
 allow=ulaw
 direct_media=no
 rtp_symmetric=yes
@@ -93,13 +94,30 @@ def phone_credentials(root, address):
             (folder / name).replace(root / 'private' / name)
 
 
+def dial(secret, wide=True):
+    return f'Dial(AudioSocket/controller:9091/{secret}/c(slin24),10)' if wide else f'AudioSocket({secret},controller:9091)'
+
+
+def tune(release):
+    """Releases before Opus only know telephone sound. Write the settings that fit. Password and routes stay the same."""
+    wide = (ROOT / 'versions' / release / 'wide').exists()
+    phone, lines = ROOT / 'pjsip.conf', ROOT / 'private/lines.conf'
+    text = phone.read_text().replace('allow=opus\n', '')
+    save(phone, (text.replace('allow=ulaw\n', 'allow=opus\nallow=ulaw\n') if wide else text).encode())
+    text, count = re.subn(r'(?<=n,)(?:Dial.)?AudioSocket.*?([0-9a-f-]{36}).*', lambda m: dial(m[1], wide), lines.read_text())
+    check(count == 3)
+    save(lines, text.encode())
+    for path in (phone, lines):
+        os.chown(path, 20101, 20101)
+
+
 def routes(root):
     doors = {leg: str(uuid.uuid4()) for leg in ('7', '77', '9')}
     lines = '[handset]\n'
     for extension, secret in doors.items():
         lines += (f'exten => {extension},1,Answer()\n'
                   ' same => n,Set(TIMEOUT(absolute)=600)\n'
-                  f' same => n,AudioSocket({secret},controller:9091)\n'
+                  f' same => n,{dial(secret)}\n'
                   ' same => n,Hangup()\n')
     save(root / 'private/lines.conf', lines.encode())
     os.chown(root / 'private/lines.conf', 20101, 20101)
@@ -183,6 +201,7 @@ def stage():
     directory.mkdir(exist_ok=True)
     version = Path(tempfile.mkdtemp(dir=directory, prefix='pilot-'))
     save(version / 'images', encode(images))
+    save(version / 'wide', b'')
     shutil.copyfile(SOURCE / 'compose.yaml', version / 'compose.yaml')
     return version.name
 
@@ -193,10 +212,12 @@ def release_state():
 
 def activate(release, old=None):
     try:
+        tune(release)
         compose(release, 'up', '--detach', '--wait', '--wait-timeout', '70')
         save(ROOT / 'release', encode({'current': release, 'previous': old}))
     except BaseException:
         if old:
+            tune(old)
             compose(old, 'up', '--detach', '--wait', '--wait-timeout', '70')
         raise
 
@@ -259,6 +280,7 @@ def restore(directory):
         shutil.copytree(directory / 'versions', path / 'versions')
         shutil.copyfile(directory / 'release', path / 'release')
         path.rename(ROOT)
+    tune(release_state()['current'])
     compose(release_state()['current'], 'up', '--detach', '--wait', '--wait-timeout', '70')
     print('Restored. Pair the bridge again.')
 

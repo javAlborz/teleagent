@@ -15,6 +15,7 @@ import bridge
 import controller
 import device
 import discover
+from frames import MS
 from inventory import encode, report, save, snapshot, validate
 from smoke import ROW
 from voice import Output, frame, receive_audio
@@ -95,6 +96,32 @@ class Pairing(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 bridge.endpoint(host + '.' + '00' * 32 + '.' + '11' * 32)
 
+    def test_settings_follow_the_release(self):
+        ids = ['%08x-1111-4222-8333-444444444444' % n for n in range(3)]
+        old = '[handset]\n' + ''.join(f'exten => {leg},1,Answer()\n same => n,Set(TIMEOUT(absolute)=600)\n'
+                                      f' same => n,AudioSocket({i},controller:9091)\n same => n,Hangup()\n' for leg, i in zip(('7', '77', '9'), ids))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(CLI['tune'].__globals__, ROOT=Path(tmp)), patch('os.chown'):
+            root = Path(tmp)
+            (root / 'private').mkdir()
+            for release in ('before', 'now'):
+                (root / 'versions' / release).mkdir(parents=True)
+            (root / 'versions/now/wide').touch()
+            files = root / 'pjsip.conf', root / 'private/lines.conf'
+            new = CLI['sip']('10.0.0.1', 'sample')
+            narrow = new.replace('allow=opus\n', ''), old
+            for path, text in zip(files, narrow):
+                path.write_text(text)
+            wide = new, old
+            for i in ids:
+                wide = new, wide[1].replace(f'AudioSocket({i},controller:9091)', f'Dial(AudioSocket/controller:9091/{i}/c(slin24),10)')
+            # An upgrade, the same release again, a rollback, and the next upgrade.
+            for release, want in (('now', wide), ('now', wide), ('before', narrow), ('before', narrow), ('now', wide)):
+                CLI['tune'](release)
+                self.assertEqual(tuple(path.read_text() for path in files), want, release)
+            files[1].write_text(old.replace(ids[1], 'x'))
+            with self.assertRaises(ValueError):
+                CLI['tune']('now')
+
     def test_picker(self):
         lines = ('%1|33|codex|/test|1:33:1800000000:101\n'
                  '%2|42|claude|/test|1:42:1800000000:010\n'
@@ -120,13 +147,20 @@ class Pairing(unittest.IsolatedAsyncioTestCase):
                 sent.append(json.loads(value))
 
         out = Output()
+        # Seven tenths of a second of this answer were heard.
+        out.item, out.played = 'a', 700 * MS
         await out.events(Fake())
         self.assertFalse(out.audio)
-        self.assertEqual(sent[0]['type'], 'conversation.item.truncate')
+        self.assertEqual(sent[0], dict(type='conversation.item.truncate', item_id='a', content_index=0, audio_end_ms=700))
+
+    def test_the_handset_is_offered_opus_first(self):
+        # The handset follows this order. G.711 is for a phone without Opus.
+        settings = CLI['sip']('10.0.0.1', 'x')
+        self.assertEqual([line for line in settings.splitlines() if 'allow=' in line], ['disallow=all', 'allow=opus', 'allow=ulaw'])
 
     async def test_audio(self):
         reader = asyncio.StreamReader()
-        reader.feed_data(b'\x10\x00\x02hi\x03\x00\x019')
+        reader.feed_data(b'\x13\x00\x02hi\x03\x00\x019')
         reader.feed_eof()
         audio = []
 
@@ -137,6 +171,11 @@ class Pairing(unittest.IsolatedAsyncioTestCase):
         reader.feed_eof()
         with self.assertRaises(asyncio.IncompleteReadError):
             await frame(reader)
+        # Telephone sound from an older PBX ends the call. It never plays at the wrong speed.
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'\x10\x00\x02hi')
+        with self.assertRaises(ValueError):
+            await receive_audio(reader, collect)
 
     def test_provisioning(self):
         xml = device.profile('100.80.0.2', 'sample-secret')
