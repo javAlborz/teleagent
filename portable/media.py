@@ -28,6 +28,24 @@ async def special_information_tone(handset, call):
             await asyncio.sleep(.020)
 
 
+class Line:
+    """How well the caller's sound arrives. The handset sends 20 ms at a time without a pause, so a gap is the network's."""
+    def __init__(self):
+        self.first = self.last = None
+        self.sound = self.gap = 0
+
+    def heard(self, pcm):
+        now = time.monotonic()
+        self.first = now if self.first is None else self.first
+        self.gap = max(self.gap, now - (self.last or now))
+        self.last, self.sound = now, self.sound + len(pcm) / 16000
+
+    def report(self):
+        """Numbers only: seconds of sound that never came, and the longest gap in milliseconds."""
+        lost = max(0, self.last - self.first - self.sound) if self.sound else 0
+        return dict(lost=round(lost, 1), gap=round(1000 * self.gap))
+
+
 class Journal:
     """What the phone heard, chose and answered, so a bad call can be explained afterwards.
 
@@ -111,6 +129,7 @@ class Gate:
             check(not self.active and self.ledger.unlocked())
             call = Call(self.ledger, self.channel, leg == '77',
                         lambda: not reader.at_eof() and not writer.is_closing())
+            call.sound = Line()
             started = time.monotonic()
             self.active = call
             self.journal.write(call, event='start', leg=leg)
@@ -121,7 +140,7 @@ class Gate:
                 call.closed = True
                 self.active = None
                 call.memory.save(call)
-                self.journal.write(call, event='end', seconds=int(time.monotonic() - started))
+                self.journal.write(call, event='end', seconds=int(time.monotonic() - started), **call.sound.report())
                 print(f'Call ended. Resume={leg == "77"} seconds={int(time.monotonic()-started)} '
                       f'requests={len(call.seen)} selected={call.target is not None}', flush=True)
         except Exception:
@@ -159,6 +178,8 @@ class Gate:
                         await self.panic()
                         return
                     check(kind in (3, 0x10))
+                    if kind == 0x10:
+                        call.sound.heard(data)
                     if not ending:
                         await send(voice, kind, data)
 

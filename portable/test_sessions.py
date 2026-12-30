@@ -26,6 +26,14 @@ from relay import Channel, publish
 from voice import Output
 
 
+async def heard(reader):
+    """The next packet with sound in it. The phone also sends its silence."""
+    while True:
+        kind, data = await frame(reader)
+        if kind != 0x10 or any(data):
+            return kind, data
+
+
 class Synthetic:
     def __init__(self):
         self.sent = []
@@ -357,7 +365,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
 
         await Output(Sink(), {'paired': True}).events(Events())
         reader.feed_eof()
-        kind, payload = await frame(reader)
+        kind, payload = await heard(reader)
         self.assertEqual(kind, ASK)
         self.assertEqual(json.loads(payload)['item'], 'i1')
         self.assertTrue(reader.at_eof())
@@ -687,10 +695,10 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                                 await asyncio.sleep(.01)
                             return gate
                         if leg in ('7', '77'):
-                            self.assertEqual((await frame(reader))[0], 0x10)
+                            self.assertEqual((await heard(reader))[0], 0x10)
                             for _ in fresh if leg == '7' else resume:
                                 await send(writer, 0x10, bytes(320))
-                                self.assertEqual((await frame(reader))[0], 0x10)
+                                self.assertEqual((await heard(reader))[0], 0x10)
                             await send(writer, 0, b'')
                         # Every way a call can end must hang up the caller.
                         self.assertEqual((await reader.read())[-3:], bytes(3))
@@ -702,6 +710,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         rows = [json.loads(l) for p in (self.root / 'calls').glob('*.jsonl') for l in p.read_text().splitlines()]
         self.assertEqual([r['leg'] for r in rows if r['event'] == 'start'], ['7', '77'])
         self.assertEqual(sum(r['event'] == 'end' for r in rows), 2)
+        self.assertTrue(all({'lost', 'gap'} <= set(r) for r in rows if r['event'] == 'end'))
         answers = [r['answered'] for r in rows if r['event'] == 'request']
         self.assertTrue(answers)
         # What an agent wrote is never copied into the journal.
@@ -715,14 +724,14 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         for hz in (950, 1400, 1800):
             samples = []
             for _ in range(17):
-                kind, data = await asyncio.wait_for(frame(reader), 2)
+                kind, data = await asyncio.wait_for(frame(reader) if samples else heard(reader), 2)
                 self.assertEqual((kind, len(data)), (0x10, 320))
                 samples.extend(struct.unpack('<160h', data))
             crossings = sum(a <= 0 < b for a, b in zip(samples, samples[1:]))
             self.assertAlmostEqual(crossings / .34, hz, delta=4)
             self.assertGreater(max(samples), 1000)
             self.assertLess(max(map(abs, samples)), 16000)
-        self.assertEqual(await frame(reader), (0, b''))
+        self.assertEqual(await heard(reader), (0, b''))
         self.assertGreaterEqual(asyncio.get_running_loop().time() - start, .95)
 
     async def test_credit_tones_and_hangup(self):
@@ -750,7 +759,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_credit_caller_can_hang_up_during_tones(self):
         async def probe(ws, reader, writer):
             await ws.send(json.dumps(dict(type='error', error=dict(code='insufficient_quota'))))
-            self.assertEqual((await frame(reader))[0], 0x10)
+            self.assertEqual((await heard(reader))[0], 0x10)
             await send(writer, 0, b'')
             self.assertLess(len(await reader.read()), 10 * 323)
         await self.conversations([], [], probe=probe)
@@ -764,7 +773,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     status=status, status_details=dict(error=error)))))
             await ws.send(json.dumps(dict(type='error', error=dict(
                 code='rate_limit_exceeded', message='insufficient_quota'))))
-            self.assertEqual(await frame(reader), (0, b''))
+            self.assertEqual(await heard(reader), (0, b''))
         await self.conversations([], [], probe=probe)
 
     async def instruct(self, ws):
@@ -816,7 +825,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     await ws.send(json.dumps(dict(type='response.done', response=dict(
                         status='failed', metadata=receipt['metadata'],
                         status_details=dict(error=dict(code='insufficient_quota'))))))
-                self.assertEqual(await frame(reader), (0, b''))
+                self.assertEqual(await heard(reader), (0, b''))
             gate = await self.conversations([], [], probe=probe)
             expected = 'accepted' if state == 'accepted' else 'outcome_unknown'
             self.assertEqual(gate.ledger.db.execute('SELECT state FROM delivery ORDER BY rowid DESC LIMIT 1')

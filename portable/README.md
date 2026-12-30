@@ -568,6 +568,9 @@ took. It holds session names and drafts, so treat it as private. It holds no
 audio. For an agent's reply that was read out it holds only the length. It does
 hold answers in the phone's own words, and those can retell what an agent
 wrote. When the phone did not understand, it holds the words the phone heard.
+The last line of a call says how well the caller's sound arrived: `lost` is the
+seconds of sound that never came, `gap` the longest wait for the next packet in
+milliseconds. Both are near 0 and 20 on a good line.
 Files are readable by the controller only and are deleted after seven days. A write failure never
 affects a call. To read today's calls:
 

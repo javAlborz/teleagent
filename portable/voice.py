@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import time
 import traceback
 import copy
 import websockets
@@ -22,6 +23,8 @@ SESSION = {'type': 'realtime', 'output_modalities': ['audio'], 'tools': [],
            'audio': {'input': {'format': PCMU, 'turn_detection': {
                'type': 'server_vad', 'create_response': False, 'interrupt_response': True}},
                      'output': {'format': PCMU, 'voice': 'marin'}}}
+# Twice as loud (+6 dB). The provider's voice leaves that much room: one sample in 40,000 reaches the limit.
+LOUDER = 2
 RULES = ('You are a read-only agent status phone. Be concise. Answer only about this '
          'current inventory. Never infer identity, history or actions. Native agents and '
          'windows may overlap. Count each group separately. Unknown means unknown. '
@@ -476,20 +479,26 @@ class Output:
                 check(len(self.audio) <= 8000 * 600)
 
     async def play(self, writer):
+        """Send 20 ms of sound for every 20 ms on the clock, also when it is silence.
+
+        Waiting 20 ms after each block always ends a little late. That adds up until the handset runs dry.
+        Without packets in a pause, the next sentence starts on an empty buffer.
+        """
+        due = time.monotonic()
         while True:
-            if self.audio:
-                block = self.audio[:160]
-                del self.audio[:160]
-                self.played += len(block)
-                self.recent = (self.recent + bytes(block))[-6400:]
-                pcm = audioop.ulaw2lin(block.ljust(160, b'\xff'), 2)
-                self.echo.playing(pcm)
-                await send_audio(writer, pcm)
+            block = bytes(self.audio[:160])
+            del self.audio[:160]
+            self.played += len(block)
+            pcm = audioop.mul(audioop.ulaw2lin(block.ljust(160, b'\xff'), 2), 2, LOUDER)
+            self.echo.playing(pcm)
+            await send_audio(writer, pcm)
+            if block:
+                self.recent = (self.recent + block)[-6400:]
                 if not self.audio:
                     self.settle()
-            else:
-                self.echo.playing()
-            await asyncio.sleep(.020)
+            # After a stall, catch up on 100 ms at most.
+            due = max(due + .020, time.monotonic() - .100)
+            await asyncio.sleep(due - time.monotonic())
 
 
 async def realtime(reader, writer, start=None):

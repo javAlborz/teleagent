@@ -91,12 +91,13 @@ class Handset:
         try:
             while True:
                 kind, data = await frame(self.reader)
-                if kind == 0x10:
+                if kind == 0x10 and job.get('echo'):
+                    self.fresh.append(audioop.mul(data, 2, job['echo']))
+                # The phone also sends its silence.
+                if kind == 0x10 and any(data):
                     if self.last is None or time.monotonic() - self.last > 0.6:
                         note('phone starts talking')
                     self.last, self.heard = time.monotonic(), self.heard + 1
-                    if job.get('echo'):
-                        self.fresh.append(audioop.mul(data, 2, job['echo']))
         except (asyncio.IncompleteReadError, ConnectionError):
             self.closed = True
             note('call closed')
