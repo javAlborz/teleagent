@@ -18,6 +18,7 @@ import media
 import phone
 import test_sessions
 import voice
+from frames import MS
 from media import Journal, Line
 from inventory import encode
 from phone import Call, brief, headline, named, spoken
@@ -1537,8 +1538,8 @@ class Speech(unittest.IsolatedAsyncioTestCase):
             await turns()
             self.assertIn('api says: Done.', told()[1])
             # Talked over at once, so it is read again. Later on, it is not.
-            for played, again in ((800, 1), (9000, 0)):
-                output.played = played
+            for played, again in ((900, 1), (1125, 0)):
+                output.played = played * MS
 
                 async def stream():
                     yield json.dumps(dict(type='input_audio_buffer.speech_started'))
@@ -1622,7 +1623,7 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request['input'], [{'type': 'item_reference', 'id': 'i'}])
         self.assertNotIn('affirmative', json.dumps(request).casefold())
 
-    async def readback(self, *events, spoken=None, pending=8000):
+    async def readback(self, *events, spoken=None, pending=1000):
         """Play one draft, then return the key the next request would carry."""
         output = voice.Output(None, dict(paired=True, mode='natural'))
         text = 'To session 2, billing-api: Do not deploy. Shall I send it?'
@@ -1636,7 +1637,7 @@ class Speech(unittest.IsolatedAsyncioTestCase):
 
         async def stream():
             yield json.dumps(dict(type='response.created', response=dict(id='r', metadata=request['metadata'])))
-            output.audio.extend(bytes(pending))
+            output.audio.extend(bytes(pending * MS))
             for event in ('transcript', 'done', *events):
                 if event == 'transcript':
                     yield json.dumps(dict(type='response.output_audio_transcript.done', response_id='r',
@@ -1652,8 +1653,8 @@ class Speech(unittest.IsolatedAsyncioTestCase):
     async def test_readback_counts_only_when_exact_and_heard(self):
         self.assertIsNone((await self.readback('speech')).read)
         # The closing question lasts a second. Nothing before it may be cut.
-        self.assertEqual((await self.readback('speech', pending=7200)).read, 'k')
-        self.assertIsNone((await self.readback('speech', pending=7400)).read)
+        self.assertEqual((await self.readback('speech', pending=900)).read, 'k')
+        self.assertIsNone((await self.readback('speech', pending=925)).read)
         self.assertEqual((await self.readback(pending=0)).read, 'k')
         spoken = 'To session 2, billing-api. Deploy. Shall I send it?'
         self.assertIsNone((await self.readback('speech', pending=0, spoken=spoken)).read)
@@ -1697,8 +1698,8 @@ class Speech(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def tone(level, frames, start=0):
         """Speech-like 20 ms frames whose loudness rises and falls like syllables."""
-        return [struct.pack('<160h', *(int(level * (.25 + .75 * abs(math.sin((n + start) / 6)))
-                                           * math.sin((160 * n + i) * .35)) for i in range(160)))
+        return [struct.pack('<480h', *(int(level * (.25 + .75 * abs(math.sin((n + start) / 6)))
+                                           * math.sin((480 * n + i) * .117)) for i in range(480)))
                 for n in range(frames)]
 
     def line(self, gain, caller=(), at=200, delay=10):
@@ -1706,8 +1707,8 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         guard, spoken, passed = voice.Echo(), self.tone(9000, 300), []
         for n, block in enumerate(spoken):
             guard.playing(block)
-            echo = voice.audioop.mul(spoken[n - delay], 2, gain) if n >= delay else bytes(320)
-            mine = caller[n - at] if at <= n < at + len(caller) else bytes(320)
+            echo = voice.audioop.mul(spoken[n - delay], 2, gain) if n >= delay else bytes(20 * MS)
+            mine = caller[n - at] if at <= n < at + len(caller) else bytes(20 * MS)
             heard = guard.hear(voice.audioop.add(echo, mine, 2))
             passed.append(voice.audioop.rms(heard, 2) if heard else 0)
         return passed
@@ -1718,7 +1719,7 @@ class Speech(unittest.IsolatedAsyncioTestCase):
 
     def test_a_pause_does_not_erase_the_echo(self):
         def steady(level):
-            return struct.pack('<160h', *(int(level * math.sin(i * .35)) for i in range(160)))
+            return struct.pack('<480h', *(int(level * math.sin(i * .117)) for i in range(480)))
         # A greeting, a pause, then a sentence that starts softly and rises.
         played = ([steady(9000)] * 150 + [b''] * 90
                   + [steady(280 * 2 ** (n / 10)) for n in range(50)] + [steady(9000)] * 100)
@@ -1727,7 +1728,7 @@ class Speech(unittest.IsolatedAsyncioTestCase):
             for n, block in enumerate(played):
                 guard.playing(block)
                 echo = played[n - 10] if n >= 10 else b''
-                heard = guard.hear(voice.audioop.mul(echo or bytes(320), 2, gain))
+                heard = guard.hear(voice.audioop.mul(echo or bytes(20 * MS), 2, gain))
                 passed += n >= 240 and voice.audioop.rms(heard, 2) > 60
             self.assertEqual(passed, 0, gain)
 
@@ -1751,15 +1752,15 @@ class Speech(unittest.IsolatedAsyncioTestCase):
             gain = .01 if turn == 0 else .3
             stop = None
             for n in range(400):
-                block = spoken[n] if stop is None or n < stop else bytes(320)
+                block = spoken[n] if stop is None or n < stop else bytes(20 * MS)
                 guard.playing(block)
                 heard = guard.hear(voice.audioop.mul(spoken[n - 10], 2, gain)
-                                   if n >= 10 and (stop is None or n < stop + 10) else bytes(320))
+                                   if n >= 10 and (stop is None or n < stop + 10) else bytes(20 * MS))
                 if stop is None and voice.audioop.rms(heard, 2) > 100:
                     stop = n + 15
             for _ in range(60):
                 guard.playing()
-                guard.hear(bytes(320))
+                guard.hear(bytes(20 * MS))
             opened.append(stop is not None)
         self.assertEqual(opened, [False, True, False, False])
 
@@ -1803,10 +1804,10 @@ class Speech(unittest.IsolatedAsyncioTestCase):
                 yield json.dumps(dict(type='response.created', response=dict(id='r', metadata=dict(reader='1'))))
                 for _ in range(180):
                     yield json.dumps(dict(type='response.output_audio.delta', response_id='r', item_id='i',
-                                          delta=base64.b64encode(bytes(8000)).decode()))
+                                          delta=base64.b64encode(bytes(1000 * MS)).decode()))
             ws.__aiter__ = lambda _: stream()
             await output.events(ws)
-            self.assertEqual(len(output.audio), 8000 * 180)
+            self.assertEqual(len(output.audio), 180000 * MS)
 
     async def test_a_question_is_answered_from_the_call_without_functions(self):
         output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
@@ -1917,20 +1918,20 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         yes = [chosen('turn', 'reply_to_draft', heard='Affirmative.', answer='affirmative'), chosen('quote', 'quote_caller', words='Affirmative.')]
         um = [chosen('turn', 'reply_to_draft', heard='Hm.', answer='unclear')]
         no = [chosen('turn', 'reply_to_draft', heard='No.', answer='negative')]
-        for choice, said, done, left, goes_on in ((yes, text, True, 9000, True), (um, text, True, 9000, True), (no, text, True, 9000, False),
+        for choice, said, done, left, goes_on in ((yes, text, True, 1125, True), (um, text, True, 1125, True), (no, text, True, 1125, False),
                                                   # Read wrongly, still being made, or read to its closing question.
-                                                  (yes, text.replace('Run', 'Skip'), True, 9000, False), (yes, text, False, 9000, False),
-                                                  (yes, text, True, 7000, False)):
+                                                  (yes, text.replace('Run', 'Skip'), True, 1125, False), (yes, text, False, 1125, False),
+                                                  (yes, text, True, 875, False)):
             output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
             output.pending = 'a'
             draft = dict(key='k', session=2, name='garden', message='Run the tests.', aloud=text)
             await output.answer(ws, dict(item='a', reply=text, draft=draft))
-            output.recent = b'r' * 6400
+            output.recent = b'r' * 800 * MS
 
             async def stream():
                 yield json.dumps(dict(type='response.created', response=dict(id='r', metadata=dict(reader='1'))))
                 yield json.dumps(dict(type='response.output_audio_transcript.done', response_id='r', transcript=said))
-                output.audio.extend(b'a' * left)
+                output.audio.extend(b'a' * left * MS)
                 if done:
                     yield json.dumps(dict(type='response.done', response=dict(id='r', status='completed', metadata=dict(reader='1'))))
                 yield json.dumps(dict(type='input_audio_buffer.speech_started'))
@@ -1941,10 +1942,10 @@ class Speech(unittest.IsolatedAsyncioTestCase):
             with patch.object(voice, 'send', AsyncMock()) as gate:
                 await output.events(ws)
             self.assertEqual(gate.await_count, 0 if goes_on else 1)
-            self.assertEqual(output.read, 'k' if left == 7000 else None)
+            self.assertEqual(output.read, 'k' if left == 875 else None)
             if goes_on:
                 # Nothing was sent. Only the rest, played to the end, makes the next agreement count.
-                self.assertEqual(bytes(output.audio), b'r' * 6400 + b'a' * left)
+                self.assertEqual(bytes(output.audio), b'r' * 800 * MS + b'a' * left * MS)
                 output.settle()
                 self.assertIsNone(output.read)
                 output.audio.clear()
@@ -1962,18 +1963,18 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         text = 'To session 2, garden: Run the tests. Shall I send it?'
         # The name ends after 22 of 53 characters. Ten seconds of speech here.
         for (heard, answer), aloud, played, exact, done, read in (
-                (yes, text, 34000, True, True, 'k'), (yes, text, 32000, True, True, 'goes on'),
-                (yes, text, 34000, False, True, None), (yes, text, 34000, True, False, None),
-                (um, text, 34000, True, True, 'goes on'), (no, text, 34000, True, True, None),
+                (yes, text, 4250, True, True, 'k'), (yes, text, 4000, True, True, 'goes on'),
+                (yes, text, 4250, False, True, None), (yes, text, 4250, True, False, None),
+                (um, text, 4250, True, True, 'goes on'), (no, text, 4250, True, True, None),
                 # The word in the message could come back as an echo.
-                (yes, text.replace('Run the tests', 'Say affirmative'), 60000, True, True, 'goes on')):
+                (yes, text.replace('Run the tests', 'Say affirmative'), 7500, True, True, 'goes on')):
             for pause in (False, True):
                 output, ws = voice.Output(None, dict(paired=True, mode='natural')), AsyncMock()
                 output.pending = 'a'
                 message = aloud.split(': ')[1].split(' Shall')[0]
                 await output.answer(ws, dict(item='a', reply=aloud, draft=dict(key='k', session=2, name='garden', message=message, aloud=aloud)))
                 output.reading.update(exact=exact, complete=done)
-                output.talking, output.played, output.audio = False, played, bytearray(80000 - played)
+                output.talking, output.played, output.audio = False, played * MS, bytearray((10000 - played) * MS)
 
                 async def stream():
                     for item in 'bc' if pause else 'c':
@@ -2124,26 +2125,25 @@ class Sound(unittest.IsolatedAsyncioTestCase):
 
     async def test_sound_leaves_by_the_clock(self):
         # Fifteen seconds. Each wait ends 1 ms late, as on the real host.
-        _, sent = await self.play(b'\x10' * 160 * 750, 750)
+        _, sent = await self.play(b'\x10' * 20 * MS * 750, 750)
         for n, (at, _) in enumerate(sent):
             self.assertLess(abs(at - n * .020), .002, n)
 
     async def test_a_stall_is_caught_up_but_not_in_one_burst(self):
         for stall, burst, lost in ((.060, 5, 0), (3, 8, 2.88)):
-            _, sent = await self.play(b'\x10' * 160 * 400, 400, lambda n: stall if n == 100 else .001)
+            _, sent = await self.play(b'\x10' * 20 * MS * 400, 400, lambda n: stall if n == 100 else .001)
             at = [t for t, _ in sent]
             self.assertLessEqual(max(sum(t <= u < t + .010 for u in at) for t in at), burst, stall)
             self.assertAlmostEqual(at[-1], 399 * .020 + lost, delta=.003)
 
     async def test_silence_is_sent_too_and_speech_is_louder(self):
-        speech = voice.audioop.lin2ulaw(b''.join(Speech.tone(9000, 20)), 2)
-        output, sent = await self.play(speech + speech[:80], 40)
+        speech = b''.join(Speech.tone(9000, 20))
+        output, sent = await self.play(speech + speech[:10 * MS], 40)
         blocks = [pcm for _, pcm in sent]
-        self.assertEqual({len(b) for b in blocks}, {320})
-        before = voice.audioop.ulaw2lin(speech, 2)
-        self.assertAlmostEqual(voice.audioop.rms(b''.join(blocks[:20]), 2) / voice.audioop.rms(before, 2), 2, places=2)
-        self.assertEqual(blocks[21:], [bytes(320)] * 19)
-        self.assertEqual((output.played, output.recent), (len(speech) + 80, (speech + speech[:80])[-6400:]))
+        self.assertEqual({len(b) for b in blocks}, {20 * MS})
+        self.assertAlmostEqual(voice.audioop.rms(b''.join(blocks[:20]), 2) / voice.audioop.rms(speech, 2), 2, places=2)
+        self.assertEqual(blocks[21:], [bytes(20 * MS)] * 19)
+        self.assertEqual((output.played, output.recent), (len(speech) + 10 * MS, (speech + speech[:10 * MS])[-800 * MS:]))
         # The echo of louder speech is louder too, so it is compared with what was really sent.
         self.assertEqual(list(output.echo.played)[-40:], [voice.audioop.rms(b, 2) for b in blocks])
 
@@ -2156,7 +2156,7 @@ class Sound(unittest.IsolatedAsyncioTestCase):
             with patch.object(media.time, 'monotonic', lambda: now[0]):
                 for n in range(500):
                     now[0] = 100 + arrive(n)
-                    line.heard(bytes(320))
+                    line.heard(bytes(20 * MS))
             self.assertEqual(line.report(), want)
         self.assertEqual(Line().report(), dict(lost=0, gap=0))
 

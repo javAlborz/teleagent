@@ -15,14 +15,14 @@ import websockets
 from dialogue import (MODELS, EFFORTS, MODES, agreeing, converse, respond, route, completed, needs_quote,
                       quote, quoted, tokens, unheard, addressed)
 from inventory import check, report, snapshot
-from frames import frame, send, ASK, ANSWER, START, NO_CREDIT
+from frames import frame, send, ASK, ANSWER, START, NO_CREDIT, SOUND, MS
 
 URL = 'wss://api.openai.com/v1/realtime?model={model}'
-PCMU = {'type': 'audio/pcmu'}
+PCM = {'type': 'audio/pcm', 'rate': 24000}
 SESSION = {'type': 'realtime', 'output_modalities': ['audio'], 'tools': [],
-           'audio': {'input': {'format': PCMU, 'turn_detection': {
+           'audio': {'input': {'format': PCM, 'turn_detection': {
                'type': 'server_vad', 'create_response': False, 'interrupt_response': True}},
-                     'output': {'format': PCMU, 'voice': 'marin'}}}
+                     'output': {'format': PCM, 'voice': 'marin'}}}
 # Twice as loud (+6 dB). The provider's voice leaves that much room: one sample in 40,000 reaches the limit.
 LOUDER = 2
 RULES = ('You are a read-only agent status phone. Be concise. Answer only about this '
@@ -44,7 +44,7 @@ def no_credit(event):
 
 
 async def send_audio(writer, pcm):
-    writer.write(struct.pack('!BH', 0x10, len(pcm)) + pcm)
+    writer.write(struct.pack('!BH', SOUND, len(pcm)) + pcm)
     await writer.drain()
 
 
@@ -60,7 +60,7 @@ async def receive_audio(reader, callback, answer=None):
             return
         if kind == 3:
             continue
-        check(kind == 0x10 and 0 < len(pcm) <= 1920 and not len(pcm) % 2)
+        check(kind == SOUND and 0 < len(pcm) <= 120 * MS and not len(pcm) % 2)
         await callback(pcm)
 
 
@@ -359,7 +359,7 @@ class Output:
             if kind == 'input_audio_buffer.speech_started':
                 self.overlap = self.committed is not None or self.pending is not None
                 # The closing "Shall I send it?" lasts a second. Before it, the whole message has been read.
-                self.settle(tail=7200)
+                self.settle(tail=900 * MS)
                 self.name()
                 if self.mode == 'natural' and self.telling_now and (self.audio or self.talking):
                     self.kept = (self.telling_now, b'' if self.talking else self.recent + bytes(self.audio),
@@ -367,7 +367,7 @@ class Output:
                 self.reading = None
                 self.speaking = True
                 self.talking = False
-                if self.telling and self.played < 8000:
+                if self.telling and self.played < 1000 * MS:
                     # Talked over in its first second. Read it again later.
                     self.news.setdefault(*self.telling)
                 self.telling = None
@@ -383,7 +383,7 @@ class Output:
                 if self.item:
                     await ws.send(json.dumps({'type': 'conversation.item.truncate',
                                               'item_id': self.item, 'content_index': 0,
-                                              'audio_end_ms': self.played // 8}))
+                                              'audio_end_ms': self.played // MS}))
                 self.item = None
             if self.paired and kind == 'session.updated':
                 if not self.speaking:
@@ -476,7 +476,7 @@ class Output:
                     self.item, self.played = event['item_id'], 0
                 self.audio.extend(base64.b64decode(event['delta'], validate=True))
                 # Speech arrives faster than it plays. A call lasts at most ten minutes.
-                check(len(self.audio) <= 8000 * 600)
+                check(len(self.audio) <= 600000 * MS)
 
     async def play(self, writer):
         """Send 20 ms of sound for every 20 ms on the clock, also when it is silence.
@@ -486,14 +486,14 @@ class Output:
         """
         due = time.monotonic()
         while True:
-            block = bytes(self.audio[:160])
-            del self.audio[:160]
+            block = bytes(self.audio[:20 * MS])
+            del self.audio[:20 * MS]
             self.played += len(block)
-            pcm = audioop.mul(audioop.ulaw2lin(block.ljust(160, b'\xff'), 2), 2, LOUDER)
+            pcm = audioop.mul(block.ljust(20 * MS, b'\0'), 2, LOUDER)
             self.echo.playing(pcm)
             await send_audio(writer, pcm)
             if block:
-                self.recent = (self.recent + block)[-6400:]
+                self.recent = (self.recent + block)[-800 * MS:]
                 if not self.audio:
                     self.settle()
             # After a stall, catch up on 100 ms at most.
@@ -527,7 +527,7 @@ async def realtime(reader, writer, start=None):
             if output.mode == 'natural':
                 pcm = output.echo.hear(pcm)
             await ws.send(json.dumps({'type': 'input_audio_buffer.append',
-                                      'audio': base64.b64encode(audioop.lin2ulaw(pcm, 2)).decode()}))
+                                      'audio': base64.b64encode(pcm).decode()}))
 
         tasks = [asyncio.create_task(task) for task in (
             output.events(ws), receive_audio(reader, append, lambda data: output.answer(ws, data)),

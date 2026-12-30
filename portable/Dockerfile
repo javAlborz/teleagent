@@ -16,11 +16,17 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     && test "$(dpkg-query -W -f='${Version}' passwd)" = '1:4.13+dfsg1-4ubuntu3.4' \
     && apt-get check
 
+FROM runtime AS audiosocket
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev uuid-dev
+COPY audiosocket/ /src/
+RUN bash /src/build.sh
+
 FROM runtime AS pbx
 COPY modules.sh pbx/modules.conf /opt/
+COPY --from=audiosocket /src/res_audiosocket.so /src/chan_audiosocket.so /opt/audiosocket/
 RUN bash /opt/modules.sh \
-    && test -f /usr/lib/x86_64-linux-gnu/asterisk/modules/app_audiosocket.so \
-    && rm -rf /var/lib/apt/lists/* /etc/asterisk/* /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable \
+    && test -f /usr/lib/x86_64-linux-gnu/asterisk/modules/chan_audiosocket.so \
+    && rm -rf /var/lib/apt/lists/* /etc/asterisk/* /opt/audiosocket /opt/apt-trust.crt /etc/apt/apt.conf.d/99portable \
     && chmod 755 /etc/asterisk /var/lib/asterisk /var/spool/asterisk
 COPY pbx/ /etc/asterisk/
 RUN cd /etc/asterisk && touch acl.conf udptl.conf features.conf pjproject.conf ccss.conf \

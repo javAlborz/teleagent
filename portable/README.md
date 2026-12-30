@@ -4,8 +4,9 @@ This is an unsigned development profile for a new, dedicated Ubuntu 24.04
 amd64 VM. Keep existing installations on their signed release. The pilot has
 no import path for their credentials, state, conversations or instructions.
 
-Asterisk authenticates one SIP handset over TLS and requires SRTP. It passes
-8 kHz PCM to the controller over an internal [AudioSocket](https://docs.asterisk.org/Configuration/Channel-Drivers/AudioSocket/)
+Asterisk authenticates one SIP handset over TLS and requires SRTP. It prefers the
+Opus codec, which carries the full range of a voice, and falls back to G.711. It passes
+24 kHz PCM to the controller over an internal [AudioSocket](https://docs.asterisk.org/Configuration/Channel-Drivers/AudioSocket/)
 network. The controller admits one live call and opens a separate private
 connection to the voice service. Only the voice service can
 read the Realtime key, only Asterisk receives the SIP password and only the
@@ -224,7 +225,8 @@ checks finish. Load the reviewed lab images under the three :1 tags. Run
 for active channels, saves a local checkpoint, selects immutable image IDs
 and waits for service health. A failed health check triggers an attempt to
 restart the prior selection. Use `sudo ./teleagent rollback` for an explicit
-reversal. Keep both image sets, both operator versions and the checkpoints
+reversal. Both write the codec and dial settings that fit the release. Passwords
+and routes stay the same. Keep both image sets, both operator versions and the checkpoints
 until the trial ends. Dispose of the VM afterward.
 
 Use `sudo ./teleagent rotate tls` to renew the SIP certificate
@@ -571,6 +573,8 @@ wrote. When the phone did not understand, it holds the words the phone heard.
 The last line of a call says how well the caller's sound arrived: `lost` is the
 seconds of sound that never came, `gap` the longest wait for the next packet in
 milliseconds. Both are near 0 and 20 on a good line.
+The PBX logs the other direction after each call: the codec, the packets sent,
+and how many of them the handset reported as lost.
 Files are readable by the controller only and are deleted after seven days. A write failure never
 affects a call. To read today's calls:
 

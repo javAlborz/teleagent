@@ -1,8 +1,10 @@
 """Synthetic handset and status bridge for a disposable guest or CI cluster."""
 import asyncio
+import audioop
 import base64
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import secrets
@@ -39,6 +41,22 @@ def auth(challenge, uri):
 
 
 def handset(extension='7', *, routed=False):
+    # The handset picks the sound: the old telephone format, or Opus for the full range of the voice.
+    for payload in (0, 96):
+        ring(extension, routed, payload)
+
+
+def like(reply, tone):
+    """Is this the tone that was sent? It was resampled on the way, so its bytes differ. Compare the wave."""
+    a, b = (struct.unpack(f'<{len(tone)}h', audioop.ulaw2lin(x, 2)) for x in (reply, tone))
+    across = lambda x, y: sum(p * q for p, q in zip(x, y))
+    # The delay is unknown. For an eight-sample wave, a quarter turn is two samples.
+    turned = b[2:] + b[:2]
+    share = (across(a, b) ** 2 + across(a, turned) ** 2) / (across(b, b) * max(1, across(a, a)))
+    return share > .9 and .8 < (across(a, a) / across(b, b)) ** .5 < 1.25
+
+
+def ring(extension, routed, payload):
     from pylibsrtp import Policy, Session
     check(extension in ('7', '77'))
     destination = f'sip:{extension}@{HOST}'
@@ -58,7 +76,8 @@ def handset(extension='7', *, routed=False):
         tag = secrets.token_hex(6)
         dest = '<' + destination + '>'
         sdp = (f'v=0\r\no=phone 1 1 IN IP4 {local}\r\ns=lab\r\nc=IN IP4 {local}\r\n'
-               f't=0 0\r\nm=audio {rtp.getsockname()[1]} RTP/SAVP 0\r\na=rtpmap:0 PCMU/8000\r\n'
+               f't=0 0\r\nm=audio {rtp.getsockname()[1]} RTP/SAVP {payload}\r\n'
+               f'a=rtpmap:{payload} {"opus/48000/2" if payload else "PCMU/8000"}\r\n'
                f'a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:{base64.b64encode(key).decode()}\r\n'
                'a=ptime:20\r\na=sendrecv\r\n')
 
@@ -110,28 +129,30 @@ def handset(extension='7', *, routed=False):
         if routed:
             check(f'c=IN IP4 {HOST}' in body.splitlines())
         check(18000 <= media <= 18009)
-        check('RTP/SAVP' in body)
+        check(f'RTP/SAVP {payload}' in body)
         answer = re.search(r'a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:([A-Za-z0-9+/=]+)', body)
         check(answer)
         receiver = Session(policy=Policy(key=base64.b64decode(answer[1], validate=True),
                                          ssrc_type=Policy.SSRC_ANY_INBOUND))
-        # Asterisk decodes G.711 and encodes the reflected PCM. Avoid silence
-        # and quantization boundary values. Check the payload, not just packets.
-        tone = bytes([0x90, 0xa0, 0xb0, 0xc0, 0x10, 0x20, 0x30, 0x40]) * 20
+        # Asterisk decodes the sound and encodes what comes back. Check a 1 kHz tone, not just packets.
+        # Opus needs its own library for a tone. Here it sends its standard packet for 20 ms of silence.
+        tone = audioop.lin2ulaw(struct.pack('<160h', *(round(9000 * math.sin(math.tau * i / 8)) for i in range(160))), 2)
+        sound, step = (b'\xf8\xff\xfe', 960) if payload else (tone, 160)
         received = 0
         for seq in range(80):
-            packet = struct.pack('!BBHII', 128, 0, seq, seq * 160, 12345) + tone
+            packet = struct.pack('!BBHII', 128, payload, seq, seq * step, 12345) + sound
             rtp.sendto(sender.protect(packet), (HOST, media))
             time.sleep(.020)
             try:
                 reply, addr = rtp.recvfrom(2048, socket.MSG_DONTWAIT)
-                if addr[0] == HOST and receiver.unprotect(reply)[-160:] == tone:
-                    received += 1
+                if addr[0] == HOST:
+                    reply = receiver.unprotect(reply)
+                    received += reply[1] & 127 == payload and (bool(payload) or like(reply[-160:], tone))
             except (TimeoutError, BlockingIOError):
                 pass
         send('BYE', 3, tag + 'd', ok['to'], uri=contact)
         expect(200, 3)
-        print('Matching SRTP echo frames', received, 'on', extension, flush=True)
+        print('Matching SRTP echo frames', received, 'on', extension, 'Opus' if payload else 'G.711', flush=True)
         check(received >= 20)
 
 

@@ -11,20 +11,20 @@ import time
 
 from dialogue import MODES
 from inventory import check
-from frames import ASK, ANSWER, START, NO_CREDIT, frame, send
+from frames import ASK, ANSWER, START, NO_CREDIT, SOUND, MS, frame, send
 from phone import Call, Ledger, Memory
 from relay import Channel
 
 
 async def special_information_tone(handset, call):
-    """Three 340 ms tones, in 20 ms frames of signed 8 kHz PCM."""
+    """Three 340 ms tones, in 20 ms frames."""
     for hz in (950, 1400, 1800):
         # Each frame contains a whole number of cycles.
-        pcm = struct.pack('<160h', *(round(6000 * math.sin(math.tau * hz * i / 8000)) for i in range(160)))
+        pcm = struct.pack('<480h', *(round(6000 * math.sin(math.tau * hz * i / 24000)) for i in range(480)))
         for _ in range(17):
             if not call.live():
                 return
-            await send(handset, 0x10, pcm)
+            await send(handset, SOUND, pcm)
             await asyncio.sleep(.020)
 
 
@@ -38,7 +38,7 @@ class Line:
         now = time.monotonic()
         self.first = now if self.first is None else self.first
         self.gap = max(self.gap, now - (self.last or now))
-        self.last, self.sound = now, self.sound + len(pcm) / 16000
+        self.last, self.sound = now, self.sound + len(pcm) / MS / 1000
 
     def report(self):
         """Numbers only: seconds of sound that never came, and the longest gap in milliseconds."""
@@ -177,8 +177,8 @@ class Gate:
                     if kind == 3 and data == b'9':
                         await self.panic()
                         return
-                    check(kind in (3, 0x10))
-                    if kind == 0x10:
+                    check(kind in (3, SOUND))
+                    if kind == SOUND:
                         call.sound.heard(data)
                     if not ending:
                         await send(voice, kind, data)
@@ -296,7 +296,7 @@ class Gate:
                         pending.add(work)
                         work.add_done_callback(pending.discard)
                     else:
-                        check(kind == 0x10 and 0 < len(data) <= 1920 and not len(data) % 2)
+                        check(kind == SOUND and 0 < len(data) <= 120 * MS and not len(data) % 2)
                         await send(handset, kind, data)
 
             tasks = {asyncio.create_task(incoming()), asyncio.create_task(outgoing())}

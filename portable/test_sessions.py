@@ -18,7 +18,7 @@ from media import Gate
 
 import bridge
 import controller
-from frames import ASK, frame, send
+from frames import ASK, MS, SOUND, frame, send
 from inventory import check
 from owner import Owner, validate_request
 from phone import Call, Ledger, command
@@ -30,7 +30,7 @@ async def heard(reader):
     """The next packet with sound in it. The phone also sends its silence."""
     while True:
         kind, data = await frame(reader)
-        if kind != 0x10 or any(data):
+        if kind != SOUND or any(data):
             return kind, data
 
 
@@ -605,6 +605,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             setup = json.loads(await ws.recv())
             check(setup['session']['tools'] == [])
             config = setup['session']['audio']['input']
+            check(config['format'] == setup['session']['audio']['output']['format'] == {'type': 'audio/pcm', 'rate': 24000})
             transcribe = gate.channel.writer is not None and mode in ('commands', 'hybrid')
             check(('transcription' in config) == transcribe)
             if transcribe:
@@ -645,7 +646,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     prompts.append(message['response']['instructions'])
                     await ws.send(json.dumps(dict(type='response.output_audio.delta',
                         response_id=str(turn),
-                        item_id='answer', delta=base64.b64encode(b'\x90' * 160).decode())))
+                        item_id='answer', delta=base64.b64encode(b'\x90' * 20 * MS).decode())))
                     if mode == 'natural':
                         spoken = f'Own answer {turn}.' if own else json.loads(response['instructions'].rsplit('\n', 1)[1])
                         await ws.send(json.dumps(dict(type='response.output_audio_transcript.done',
@@ -656,7 +657,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                         await ws.wait_closed()
                         return
                 elif message['type'] == 'input_audio_buffer.append':
-                    check(len(base64.b64decode(message['audio'])) == 160)
+                    check(len(base64.b64decode(message['audio'])) == 20 * MS)
                     turn += 1
                     for event in ('input_audio_buffer.speech_started', 'input_audio_buffer.committed',
                                   'conversation.item.input_audio_transcription.completed'):
@@ -695,10 +696,10 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                                 await asyncio.sleep(.01)
                             return gate
                         if leg in ('7', '77'):
-                            self.assertEqual((await heard(reader))[0], 0x10)
+                            self.assertEqual((await heard(reader))[0], SOUND)
                             for _ in fresh if leg == '7' else resume:
-                                await send(writer, 0x10, bytes(320))
-                                self.assertEqual((await heard(reader))[0], 0x10)
+                                await send(writer, SOUND, bytes(20 * MS))
+                                self.assertEqual((await heard(reader))[0], SOUND)
                             await send(writer, 0, b'')
                         # Every way a call can end must hang up the caller.
                         self.assertEqual((await reader.read())[-3:], bytes(3))
@@ -725,8 +726,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             samples = []
             for _ in range(17):
                 kind, data = await asyncio.wait_for(frame(reader) if samples else heard(reader), 2)
-                self.assertEqual((kind, len(data)), (0x10, 320))
-                samples.extend(struct.unpack('<160h', data))
+                self.assertEqual((kind, len(data)), (SOUND, 20 * MS))
+                samples.extend(struct.unpack('<480h', data))
             crossings = sum(a <= 0 < b for a, b in zip(samples, samples[1:]))
             self.assertAlmostEqual(crossings / .34, hz, delta=4)
             self.assertGreater(max(samples), 1000)
@@ -759,9 +760,9 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_credit_caller_can_hang_up_during_tones(self):
         async def probe(ws, reader, writer):
             await ws.send(json.dumps(dict(type='error', error=dict(code='insufficient_quota'))))
-            self.assertEqual((await heard(reader))[0], 0x10)
+            self.assertEqual((await heard(reader))[0], SOUND)
             await send(writer, 0, b'')
-            self.assertLess(len(await reader.read()), 10 * 323)
+            self.assertLess(len(await reader.read()), 10 * (3 + 20 * MS))
         await self.conversations([], [], probe=probe)
 
     async def test_credit_only_from_structured_error(self):
