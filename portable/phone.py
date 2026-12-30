@@ -1002,7 +1002,8 @@ class Call:
 
     async def dispatch(self, request, agreement):
         """One claim and one operation. Only a proven pre-admission refusal may retry."""
-        peer = self.channel.writer
+        # A local command adapter only supports a single request.
+        peer = self.channel.writer if agreement else None
         reply = await self.channel.request(request, self.live)
         for delay in (*RETRY_DELAYS, None):
             if reply.get('state') != 'refused':
@@ -1012,7 +1013,7 @@ class Call:
                 reason = 'UNSPECIFIED'
             self.refusals.append(reason)
             plan = reply.get('retryPlan')
-            if (not agreement or reason != PRESSURE or delay is None
+            if (peer is None or reason != PRESSURE or delay is None
                     or not isinstance(plan, str) or not HEX.fullmatch(plan)
                     or plan != request.get('retryPlan', plan)):
                 break

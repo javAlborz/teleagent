@@ -138,6 +138,9 @@ class Refusals(test_natural.Drafts):
         self.assertFalse(self.fixture.sent)
 
     async def test_command_without_readback_does_not_retry(self):
+        # Like broker_test.Local, a command-only adapter has no relay writer.
+        from types import SimpleNamespace
+        self.call.channel = SimpleNamespace(request=self.channel.request)
         self.assertIn('Nothing was sent', await self.call.respond('cmd', 'Tell session two: Run the tests.'))
         self.assertEqual(len(self.forwards), 1)
         self.assertFalse(self.fixture.sent)
