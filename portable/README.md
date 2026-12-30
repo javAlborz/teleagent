@@ -439,7 +439,8 @@ Leave the setting unset or empty to keep the usual behavior.
 | “Ask the infrastructure one to look into it” | Finds the session by name. Asks which one if several match. |
 | “What did garden say?” or “select garden” | Reads or selects the session with that name. |
 | “What did it answer?” or “did it reply?” | Reads the latest message, or says there is no new one yet. |
-| “Read the rest” or “read the full reply” | Continues a long reply, or reads all of it. |
+| “Go on” or “read the rest” | Reads the remaining part once. The phone says when there is nothing more. |
+| “Read the full reply” | Reads the reply again from the beginning. |
 | “Read my part”, “what was the last sentence?” or “what does it mean by that?” | Answers from what the agent wrote. “My part” is what the agent asks of you. |
 | “Would you do my part?” or “do what it suggested” | Writes that out as an instruction. |
 | “Tell garden to close the last two”, after a list | Writes the message with the names from that list, because the agent has not heard it. |
@@ -531,6 +532,15 @@ A new request, hangup, lock or 90 idle seconds discards the draft. Looking
 something up or asking a question keeps the wording and requires another
 readback. The usual session identity, activity, lock and duplicate checks run
 after that.
+
+If the host is too busy to take a confirmed message, the phone can try again
+after two seconds and once more after another four. The broker must explicitly
+refuse the send for resource pressure and confirm it has no record of the
+operation. The call and relay connection must still be live, the agreement
+current and the delivery plan unchanged, including the recipient, turn and
+message. A lost reply never triggers a retry. If the broker still refuses,
+the phone explains why when it can and reads back the draft for a new agreement.
+
 You can repeat an instruction whose earlier receipt is known. An uncertain
 one is never offered again. This question catches mishearing. It is not an
 approval and does not change what the agent may do. Mishearing remains
@@ -551,6 +561,8 @@ your last message was not sent because the call ended first. It then follows
 those sessions again. It says nothing if nothing is new. Nothing is selected and
 no message waits for your “affirmative”: to send the earlier one, ask for it, and
 the phone reads it to you again.
+If you say goodbye after a refusal, the phone remembers the unexpired wording
+as unsent. Cancel the draft first to discard it. No agreement carries over.
 
 For this the controller keeps one file, `/state/calls/last.json`, next to the
 call journal and with the same rules. It holds the last sixteen lines of the
@@ -570,6 +582,8 @@ took. It holds session names and drafts, so treat it as private. It holds no
 audio. For an agent's reply that was read out it holds only the length. It does
 hold answers in the phone's own words, and those can retell what an agent
 wrote. When the phone did not understand, it holds the words the phone heard.
+When the relay refuses a send, `refusals` lists the reason codes in order,
+including any before a successful retry. An unavailable code is `UNSPECIFIED`.
 The last line of a call says how well the caller's sound arrived: `lost` is the
 seconds of sound that never came, `gap` the longest wait for the next packet in
 milliseconds. Both are near 0 and 20 on a good line.

@@ -15,13 +15,27 @@ from typing import NamedTuple
 from dialogue import CONFIRM, HELP, REASONS, added, agreed, assent, decode, dropping, leaving, needs_quote, redirected
 from behavior import Preferences, Profile, change
 from inventory import check, encode, save
-from owner import plain
+from owner import BROKER_CODE, HEX, PRESSURE, plain
 
 WORDS = 'zero one two three four five six seven eight nine ten eleven twelve'.split()
 NUMBER = r'(?:[1-9][0-9]{0,2}|' + '|'.join(WORDS[1:]) + ')'
 UNCERTAIN = 'Delivery is uncertain. Check the original session. Do not retry automatically.'
 REFUSED = 'Nothing was sent. The session could not take it right now.'
 NOT_STARTED = 'Nothing was started. It did not work right now.'
+RETRY_DELAYS = (2, 4)
+REFUSALS = {
+    PRESSURE: 'The host is too busy.',
+    'OWNER_HOST_DISK_PRESSURE': 'The host is low on disk space.',
+    'OWNER_BROKER_BUSY': 'The session broker is busy.',
+    'OWNER_SESSION_PANIC_LOCKED': 'The session broker is locked.',
+    'OWNER_SESSION_TURN_CHANGED': 'The session moved on.',
+    'OWNER_SESSION_IDENTITY_CHANGED': 'The session identity changed.',
+    'PLAN_CHANGED': 'The session changed while I was waiting.',
+}
+
+
+def refusal(code):
+    return 'Nothing was sent. ' + REFUSALS[code] if code in REFUSALS else REFUSED
 
 
 def receipt(state):
@@ -71,6 +85,7 @@ class Draft(NamedTuple):
     refused: bool = False
     early: bool = False
     start: dict | None = None
+    reason: str | None = None
 
     def about(self):
         """The recipient for the model that listens."""
@@ -80,6 +95,11 @@ class Draft(NamedTuple):
         """What the next call says about it when this one ends first."""
         return (f'The new session {self.label} was not started.' if self.start else
                 f"Your last message {f'for {self.label} ' if self.label else ''}was not sent.")
+
+    def unsent(self):
+        """Only the wording for a future call. No recipient ID or readback key survives."""
+        if time.monotonic() <= self.expires:
+            return dict(to=self.about(), message=self.message, note=self.lost())
 
     def confirm(self):
         return CONFIRM.replace('send', 'start', 1) if self.start else CONFIRM
@@ -94,7 +114,7 @@ class Draft(NamedTuple):
         again = ('You already sent this. ', ' again') if self.sent else ('', '')
         note = ('I have not changed it. ', ' as it is') if self.unchanged else ('', '')
         if self.refused:
-            note = ((NOT_STARTED if self.start else REFUSED) + ' ', ' now')
+            note = ((NOT_STARTED if self.start else refusal(self.reason)) + ' ', ' now')
         if self.early and not note[0]:
             note = ('First the whole message. ', '')
         # Never end with the word that sends. A loudspeaker could return it to the phone.
@@ -450,7 +470,7 @@ class Memory:
             save(self.path, encode(dict(
                 at=now, talk=talk[-16:], about=about,
                 sent=[*past['sent'], *([call.began, dict(sent, message=sent['message'][:600])] for sent in call.sent if 'to' in sent)][-5:],
-                unsent=call.draft and dict(to=call.draft.about(), message=call.draft.message, note=call.draft.lost()),
+                unsent=call.draft.unsent() if call.draft else call.unsent_at_goodbye,
                 follow=follow[-5:])))
         except (OSError, TypeError, ValueError):
             print('Call memory unavailable', flush=True)
@@ -468,6 +488,7 @@ class Call:
         self.focus = None
         self.last_turn = 0
         self.draft = None
+        self.unsent_at_goodbye = None
         self.dropped = False
         self.outcome = False
         self.delivery = None
@@ -849,6 +870,9 @@ class Call:
             if not draft:
                 return 'Say goodbye to end the call.', None
             action, arg = 'clarify', 'unclear'
+        if action == 'hangup' and draft and draft.refused:
+            # The host refused an agreed request. Keep its wording, never the agreement.
+            self.unsent_at_goodbye = draft.unsent()
         if (draft and draft.start and action == 'new' and arg['message'] == draft.message and flat(arg['name']) != flat(draft.label)
                 and flat(arg['name']) in [flat(r['label']) for r in self.rows if r] and not re.search(r'(?i)\b(?:call|name)', arg['heard'])):
             # "Let umbra do that instead" names a session that exists. The readback says who gets it.
@@ -976,12 +1000,53 @@ class Call:
         self.story = [*self.story, *([time.time(), f'{who}: {text[:240]}'] for who, text in lines if text)][-16:]
         self.memory.save(self)
 
+    async def dispatch(self, request, agreement):
+        """One claim and one operation. Only a proven pre-admission refusal may retry."""
+        peer = self.channel.writer
+        reply = await self.channel.request(request, self.live)
+        for delay in (*RETRY_DELAYS, None):
+            if reply.get('state') != 'refused':
+                break
+            reason = reply.get('reason', '')
+            if not isinstance(reason, str) or not (BROKER_CODE.fullmatch(reason) or reason == 'PLAN_CHANGED'):
+                reason = 'UNSPECIFIED'
+            self.refusals.append(reason)
+            plan = reply.get('retryPlan')
+            if (not agreement or reason != PRESSURE or delay is None
+                    or not isinstance(plan, str) or not HEX.fullmatch(plan)
+                    or plan != request.get('retryPlan', plan)):
+                break
+            # The relay prepares the same operation again and compares the broker's
+            # plan hash (including turn, enrollment and text) before a fresh commit.
+            def eligible():
+                return (self.live() and peer is self.channel.writer
+                        and time.monotonic() < agreement.expires)
+
+            if not eligible():
+                break
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                # No operation is in flight during backoff. Preserve only the
+                # unsent wording if the handset disconnected during this wait.
+                self.ledger.release(request['operation'])
+                self.sent.pop()
+                self.delivery = None
+                self.unsent_at_goodbye = agreement.unsent()
+                raise
+            if not eligible():
+                break
+            request = dict(request, retryPlan=plan)
+            reply = await self.channel.request(request, eligible)
+        return reply
+
     async def act(self, item, text, *, tool=None, direct=False, words=None, turn=None,
                   natural=False, read=None):
         check(self.live() and not self.busy and re.fullmatch('[a-zA-Z0-9_-]{1,128}', item))
         check(item not in self.seen and len(self.seen) < 200)
         self.seen.add(item)
         self.busy = True
+        self.refusals = []
         focused = self.focus is not None and self.focus == self.target
         self.focus = None
         agreement, claimed = None, False
@@ -1085,6 +1150,8 @@ class Call:
                     return (f"No window is {' or '.join(sorted(filters))}. "
                             f"I can see {several(len(result['windows']), 'window')}.")
                 return self.present(names or ['No matching windows.'], size=whole)
+            if natural and action == 'read' and arg == 'rest' and not self.rest:
+                return 'There is nothing more to read.'
             if natural and slot is None and self.target is None and not os.getenv('PHONE_DEFAULT_SESSION'):
                 # "What do you need from me" at the start of a call, or "what is the result" about no session.
                 if action == 'read' and arg == 'last':
@@ -1106,7 +1173,7 @@ class Call:
                 # "How is garden going" can also mean the session with that name.
                 action, slot, arg = 'read', arg, 'last'
             default = None
-            if natural and action == 'read' and slot is None and self.target is None:
+            if natural and action == 'read' and arg != 'rest' and slot is None and self.target is None:
                 default = os.getenv('PHONE_DEFAULT_SESSION')
             rows, fallback = await self.lookup(default)
             check(self.live())
@@ -1217,13 +1284,13 @@ class Call:
                                               else 'No enrolled sessions available.'], size=whole)
             if natural and action == 'read' and arg == 'rest':
                 # Go on with what the caller just heard, even if another session is selected.
-                row = self.rest and self.rest[0]
-                if row and (slot is None or (rows[slot - 1] or {}).get('target') == row['target']):
-                    self.quoting = f"{row['label']} continues: [the rest of its message]"
-                    (_, text, clipped), self.rest = self.rest, None
-                    text += ' The end is missing. It is too long for the phone.' if clipped else ''
-                    return f"{row['label']} continues: {text}"
-                arg = 'full'
+                row, text, clipped = self.rest
+                if slot is not None and (not 0 < slot <= len(rows) or (rows[slot - 1] or {}).get('target') != row['target']):
+                    return 'There is nothing more to read from that session.'
+                self.rest = None
+                self.quoting = f"{row['label']} continues: [the rest of its message]"
+                text += ' The end is missing. It is too long for the phone.' if clipped else ''
+                return f"{row['label']} continues: {text}"
             if slot is not None:
                 check(0 < slot <= len(rows))
                 row = rows[slot - 1]
@@ -1259,20 +1326,21 @@ class Call:
             elif action == 'read':
                 request['index'] = (2 if arg == 'previous' else 1) if natural else arg
             try:
-                reply = await self.channel.request(request, self.live)
-                check(self.live())
+                reply = (await self.dispatch(request, agreement) if action == 'send'
+                         else await self.channel.request(request, self.live))
                 state = reply['state']
                 if action == 'send' and state == 'refused':
                     self.ledger.release(request['operation'])
                     self.sent.pop()
                     self.delivery = None
                     if not agreement:
-                        return REFUSED + ' Please try again shortly.'
+                        return refusal(self.refusals[-1]) + ' Please try again shortly.'
                     # Keep the wording. A later yes counts only after this new readback.
                     self.outcome = False
                     self.draft = agreement._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90,
-                                                    unchanged=False, refused=True)
+                                                    unchanged=False, refused=True, reason=self.refusals[-1])
                     return self.draft.aloud()
+                check(self.live())
                 if action == 'send':
                     self.ledger.finish(request['operation'], state)
                     self.delivery = state
@@ -1308,6 +1376,7 @@ class Call:
                     if arg == 'last' and not watched['new']:
                         if len(reply['text'].split()) <= 15:
                             # It may have answered with the same words again.
+                            self.rest = None
                             self.quoting = f"{row['label']} still says: [its last message]"
                             return f"{row['label']} still says: {spoken(reply['text'])}"
                         return f"No new message from {row['label']} yet. I will read it when it arrives."
