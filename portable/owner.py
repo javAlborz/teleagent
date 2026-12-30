@@ -17,6 +17,32 @@ LABEL = re.compile('[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,79}')
 NAME = re.compile('[a-zA-Z0-9](?:-?[a-zA-Z0-9]){0,29}')
 HEX = re.compile('[a-f0-9]{64}')
 OPERATION = re.compile('job_[a-f0-9]{64}')
+PRESSURE = 'OWNER_HOST_RESOURCE_PRESSURE'
+BROKER_CODE = re.compile(r'(?:OWNER|TELECAP2)_[A-Z_]{1,64}')
+
+
+class BrokerRefusal(ValueError):
+    """Only explicit, structured errors from the private broker."""
+    def __init__(self, code):
+        check(type(code) is str and BROKER_CODE.fullmatch(code))
+        super().__init__(code)
+        self.code = code
+
+
+def decode_response(header, raw):
+    def unique(pairs):
+        fields = dict(pairs)
+        check(len(fields) == len(pairs))
+        return fields
+
+    obj = json.loads(raw, object_pairs_hook=unique)
+    check(type(obj) is dict)
+    if header.startswith((b'HTTP/1.1 409 ', b'HTTP/1.1 429 ')):
+        check(set(obj) == {'success', 'code'} and obj['success'] is False)
+        check((obj['code'] == 'OWNER_BROKER_BUSY') == header.startswith(b'HTTP/1.1 429 '))
+        raise BrokerRefusal(obj['code'])
+    check(header.startswith(b'HTTP/1.1 200 ') and set(obj) == {'success', 'result'} and obj['success'] is True)
+    return obj['result']
 
 
 def plain(message):
@@ -66,12 +92,10 @@ async def _exchange(path, route, body):
             writer.write(head.encode() + data)
             await writer.drain()
             header = await reader.readuntil(b'\r\n\r\n')
-            check(header.startswith(b'HTTP/1.1 200 ') and len(header) <= 8192)
+            check(len(header) <= 8192)
             lengths = re.findall(rb'\r\ncontent-length: ([0-9]+)\r\n', header.lower())
             check(len(lengths) == 1 and int(lengths[0]) <= 65536)
-            obj = json.loads(await reader.readexactly(int(lengths[0])))
-            check(obj['success'] is True)
-            return obj['result']
+            return decode_response(header, await reader.readexactly(int(lengths[0])))
         finally:
             writer.close()
 
@@ -82,6 +106,9 @@ def validate_request(data):
     fields = {'list': set(), 'windows': set(), 'panic': set(), 'places': set(), 'select': {'target'},
               'read': {'target', 'index'}, 'send': {'target', 'message'},
               'start': {'agent', 'group', 'name', 'message'}}[action]
+    if action == 'send' and 'retryPlan' in data:
+        check(HEX.fullmatch(data['retryPlan']))
+        fields.add('retryPlan')
     check(set(data) == fields | {'action', 'operation'})
     check(OPERATION.fullmatch(data['operation']))
     if 'target' in data:
@@ -123,8 +150,10 @@ class Owner:
         self.asked = False
         try:
             return await self.perform(data, authorize)
-        except Exception:
+        except Exception as error:
             if data['action'] in ('send', 'start') and not self.asked:
+                if isinstance(error, BrokerRefusal):
+                    return {'state': 'refused', 'reason': error.code}
                 return {'state': 'refused'}
             raise
 
@@ -201,20 +230,27 @@ class Owner:
               request['provider'] == row['provider'] and
               request['sessionFingerprint'] == inspected['sessionFingerprint'] and
               request['expectedTurnId'] == inspected['activeTurnId'] and HEX.fullmatch(prepared['planHash']))
+        # A retry cannot follow the same session into a different turn.
+        if 'retryPlan' in data and data['retryPlan'] != prepared['planHash']:
+            return {'state': 'refused', 'reason': 'PLAN_CHANGED'}
         # Fresh live-call check after all potentially blocking native inspections.
         # The broker rechecks enrollment, endpoint, turn, lock and host admission
         # and commits the intent before the one native write.
         await authorize()
-        self.asked, denied = True, False
+        self.asked, denied = True, None
         try:
             receipt = await self.rpc('forward', dict(id=local_id, request=request))
         except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError) as error:
             # A lost response can only be reconciled by a read. Never resubmit.
-            denied = isinstance(error, ValueError)
+            if isinstance(error, BrokerRefusal):
+                denied = error.code
             receipt = await self.rpc('result', dict(operationId=op, planHash=prepared['planHash']))
         if denied and receipt is None:
             # The broker answered with an error and has no record. It records a message before it delivers it.
-            return {'state': 'refused'}
+            result = {'state': 'refused', 'reason': denied}
+            if denied == PRESSURE:
+                result['retryPlan'] = prepared['planHash']
+            return result
         if not receipt or receipt.get('operationId') != op or receipt.get('completed') is not False:
             return {'state': 'outcome_unknown'}
         check(receipt['state'] in ('accepted', 'submitted_unconfirmed', 'outcome_unknown'))

@@ -538,7 +538,7 @@ class Drafts(test_sessions.RelayTests):
     async def test_a_busy_host_sent_nothing_and_the_caller_can_try_again(self):
         self.fixture.busy, self.fixture.recorded = True, False
         await self.say(ask('2', 'Run the tests.'))
-        again = 'Nothing was sent. The session could not take it right now. ' \
+        again = 'Nothing was sent. The session broker is busy. ' \
                 'To session 2, billing-api: Run the tests. Shall I send it now?'
         for _ in range(2):
             before = self.call.draft.key
@@ -657,12 +657,15 @@ class Drafts(test_sessions.RelayTests):
         self.assertTrue(self.call.quoting)
         # The rest belongs to what was heard, not to the selection.
         await self.say(('select_session', {'session': '1'}))
+        self.assertIn('nothing more to read', await self.read('rest', '1'))
         reply = await self.read('rest')
         self.assertTrue(reply.startswith('garden continues: Sentence 12 has') and reply.endswith('Sentence 29 has five words.'))
-        self.assertTrue((await self.read('rest')).startswith('homelab-infra says: Sentence 0 '))
+        self.assertEqual(await self.read('rest'), 'There is nothing more to read.')
+        self.assertFalse(self.call.quoting)
         reply = await self.read('full', '3')
         self.assertIn('Sentence 0 ', reply)
         self.assertIn('Sentence 29 ', reply)
+        self.assertEqual(await self.read('rest'), 'There is nothing more to read.')
         self.fixture.clipped = True
         self.assertIn('The end is missing', await self.read('full'))
         self.assertIn('said before that: ', await self.read('previous'))
@@ -671,6 +674,22 @@ class Drafts(test_sessions.RelayTests):
         self.assertFalse(self.call.quoting)
         self.fixture.labels[2] = 'renamed'
         self.assertNotIn('says', await self.read())
+
+    async def test_go_on_never_fetches_a_reply_to_start_over(self):
+        async def go_on():
+            return await self.say(('read_reply', dict(session='selected', which='rest', heard='Go on.')))
+
+        with patch.object(self.channel, 'request') as request:
+            self.assertEqual(await go_on(), 'There is nothing more to read.')
+            with patch.dict(os.environ, PHONE_DEFAULT_SESSION='garden'):
+                self.assertEqual(await go_on(), 'There is nothing more to read.')
+            request.assert_not_called()
+        self.assertIsNone(self.call.target)
+        self.assertEqual(await self.read(session='3'), 'garden says: example.')
+        with patch.object(self.channel, 'request') as request:
+            self.assertEqual(await go_on(), 'There is nothing more to read.')
+            request.assert_not_called()
+        self.assertEqual(await self.read('full'), 'garden says: example.')
 
     async def test_which_session_accepts_any_way_to_name_one(self):
         """The last call failed here. The name was understood three times and never used."""
@@ -883,11 +902,14 @@ class Drafts(test_sessions.RelayTests):
                          [None, None, None, 'New message from session 3. garden says: Done.'])
 
     async def test_the_same_short_answer_is_not_hidden(self):
+        self.fixture.reply = 'A long message. ' * 60
+        self.assertIn('There is more.', await self.read(session='2'))
         self.fixture.reply = 'Done.'
         self.assertIn('as they arrive', await self.read('next', '3'))
         await self.news('Done.')
         self.assertEqual(await self.read(), 'garden still says: Done.')
         self.assertTrue(self.call.quoting)
+        self.assertEqual(await self.read('rest'), 'There is nothing more to read.')
         # Asked for first, so it is not announced again.
         self.fixture.reply = 'Green.'
         self.assertEqual(await self.read(), 'garden says: Green.')
@@ -1258,6 +1280,41 @@ class Drafts(test_sessions.RelayTests):
             self.assertIn('Nothing was sent', await self.say(answer('Affirmative.')))
         self.assertEqual(self.call.sent, [])
         self.assertEqual(json.loads(self.kept().read_bytes())['unsent']['message'], 'Go on.')
+
+        key = self.call.draft.key
+        await self.say(answer('Goodbye.', 'negative'))
+        self.assertTrue(self.call.closed)
+        self.assertIsNone(self.call.draft)
+        self.call.memory.save(self.call)  # The media loop also saves when the connection closes.
+        self.assertEqual(json.loads(self.kept().read_bytes())['unsent'],
+                         dict(to='spark', message='Go on.', note='Your last message for spark was not sent.'))
+        for resume in (False, True):
+            call = Call(self.ledger, self.channel, resume, lambda: True)
+            self.assertEqual(await call.since(), ('Your last message for spark was not sent.',) * 2)
+            self.assertIsNone(call.draft)
+        self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.'), call=call, read=key))
+        self.assertFalse(self.fixture.sent)
+        self.assertIn('Shall I send it?', await self.say(ask('spark', 'Go on.'), call=call))
+        self.assertIn('Sent to spark.', await self.say(answer('Affirmative.'), call=call))
+        self.assertEqual(self.fixture.sent, ['Go on.'])
+        self.assertIsNone((await self.again()).past['unsent'])
+
+    async def test_farewell_cannot_recover_a_cancelled_or_expired_refusal(self):
+        self.fixture.begun = 'refused'
+        for end in ('goodbye', 'cancel', 'expire'):
+            call = await self.again()
+            await self.say(new('Fix the login.', 'studio', 'umbra'), call=call)
+            await self.say(answer('Affirmative.'), call=call)
+            self.assertTrue(call.draft.refused)
+            if end == 'cancel':
+                await self.say(answer('Negative.', 'negative'), call=call)
+            elif end == 'expire':
+                call.draft = call.draft._replace(expires=0)
+            await self.say(('hang_up', {'heard': 'Goodbye.'}), call=call)
+            follow = await self.again()
+            self.assertIsNone(follow.draft)
+            expected = ('The new session umbra was not started.',) * 2 if end == 'goodbye' else None
+            self.assertEqual(await follow.since(), expected)
 
     async def test_what_is_kept_between_calls(self):
         self.busy_desk()

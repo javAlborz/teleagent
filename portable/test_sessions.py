@@ -20,7 +20,7 @@ import bridge
 import controller
 from frames import ASK, MS, SOUND, frame, send
 from inventory import check
-from owner import Owner, validate_request
+from owner import BrokerRefusal, Owner, decode_response, validate_request
 from phone import Call, Ledger, command
 from relay import Channel, publish
 from voice import Output
@@ -32,6 +32,29 @@ async def heard(reader):
         kind, data = await frame(reader)
         if kind != SOUND or any(data):
             return kind, data
+
+
+class BrokerResponse(unittest.TestCase):
+    def test_only_structured_broker_errors_are_refusals(self):
+        conflict = b'HTTP/1.1 409 Conflict'
+        busy = b'HTTP/1.1 429 Too Many Requests'
+        pressure = b'{"success":false,"code":"OWNER_HOST_RESOURCE_PRESSURE"}'
+        for header, body, code in (
+                (conflict, pressure, 'OWNER_HOST_RESOURCE_PRESSURE'),
+                (busy, b'{"success":false,"code":"OWNER_BROKER_BUSY"}', 'OWNER_BROKER_BUSY')):
+            with self.assertRaises(BrokerRefusal) as error:
+                decode_response(header, body)
+            self.assertEqual(error.exception.code, code)
+        for header, body in (
+                (b'HTTP/1.1 500 Error', pressure), (busy, pressure), (conflict, pressure[:-1]),
+                (conflict, b'{"success":false,"code":"OWNER_PRIVATE /path"}'),
+                (conflict, b'{"success":false,"code":"OWNER_A","code":"OWNER_HOST_RESOURCE_PRESSURE"}'),
+                (conflict, b'{"success":false,"code":"OWNER_HOST_RESOURCE_PRESSURE","reason":"private"}'),
+                (b'HTTP/1.1 200 OK', b'{"success":true,"result":true,"result":null}')):
+            with self.assertRaises(ValueError) as error:
+                decode_response(header, body)
+            self.assertNotIsInstance(error.exception, BrokerRefusal)
+        self.assertIsNone(decode_response(b'HTTP/1.1 200 OK', b'{"success":true,"result":null}'))
 
 
 class Synthetic:
@@ -99,7 +122,7 @@ class Synthetic:
                 operationId=body['operationId'], message=body['message'], provider=self.kinds.get(body['id'][5:], self.provider),
                 sessionFingerprint='a' * 64, expectedTurnId='new' if self.drift else 'turn'))
         if route == 'forward' and self.busy:
-            raise ValueError('409')
+            raise BrokerRefusal('OWNER_BROKER_BUSY')
         if route == 'forward':
             self.sent.append(body['request']['message'])
             for delay, text in self.later:
