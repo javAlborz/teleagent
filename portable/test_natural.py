@@ -14,10 +14,11 @@ from unittest.mock import AsyncMock, patch
 
 import dialogue
 import frames
+import media
 import phone
 import test_sessions
 import voice
-from media import Journal
+from media import Journal, Line
 from inventory import encode
 from phone import Call, brief, headline, named, spoken
 
@@ -2095,6 +2096,69 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         output.interrupted = False
         await output.answer(ws, dict(item='b', reply='Okay.', outcome=False))
         self.assertIn('Sent to session 2. Okay.', ws.send.await_args.args[0])
+
+
+class Sound(unittest.IsolatedAsyncioTestCase):
+    """What leaves for the handset, and what arrives from it."""
+    async def play(self, speech, blocks, late=lambda n: .001):
+        """Run the player on a clock where every wait ends late. Return each block with the time it left."""
+        output, now, sent = voice.Output(None, dict(paired=True, mode='natural')), [0.0], []
+        output.audio.extend(speech)
+
+        class Done(Exception):
+            pass
+
+        async def send(writer, pcm):
+            sent.append((now[0], pcm))
+            if len(sent) == blocks:
+                raise Done
+
+        async def sleep(seconds):
+            now[0] += max(0, seconds) + late(len(sent))
+            self.assertLess(now[0], 60)
+        clock = type('Clock', (), dict(monotonic=staticmethod(lambda: now[0])))
+        with patch.object(voice, 'send_audio', send), patch.object(voice, 'time', clock), \
+                patch.object(voice.asyncio, 'sleep', sleep), self.assertRaises(Done):
+            await output.play(None)
+        return output, sent
+
+    async def test_sound_leaves_by_the_clock(self):
+        # Fifteen seconds. Each wait ends 1 ms late, as on the real host.
+        _, sent = await self.play(b'\x10' * 160 * 750, 750)
+        for n, (at, _) in enumerate(sent):
+            self.assertLess(abs(at - n * .020), .002, n)
+
+    async def test_a_stall_is_caught_up_but_not_in_one_burst(self):
+        for stall, burst, lost in ((.060, 5, 0), (3, 8, 2.88)):
+            _, sent = await self.play(b'\x10' * 160 * 400, 400, lambda n: stall if n == 100 else .001)
+            at = [t for t, _ in sent]
+            self.assertLessEqual(max(sum(t <= u < t + .010 for u in at) for t in at), burst, stall)
+            self.assertAlmostEqual(at[-1], 399 * .020 + lost, delta=.003)
+
+    async def test_silence_is_sent_too_and_speech_is_louder(self):
+        speech = voice.audioop.lin2ulaw(b''.join(Speech.tone(9000, 20)), 2)
+        output, sent = await self.play(speech + speech[:80], 40)
+        blocks = [pcm for _, pcm in sent]
+        self.assertEqual({len(b) for b in blocks}, {320})
+        before = voice.audioop.ulaw2lin(speech, 2)
+        self.assertAlmostEqual(voice.audioop.rms(b''.join(blocks[:20]), 2) / voice.audioop.rms(before, 2), 2, places=2)
+        self.assertEqual(blocks[21:], [bytes(320)] * 19)
+        self.assertEqual((output.played, output.recent), (len(speech) + 80, (speech + speech[:80])[-6400:]))
+        # The echo of louder speech is louder too, so it is compared with what was really sent.
+        self.assertEqual(list(output.echo.played)[-40:], [voice.audioop.rms(b, 2) for b in blocks])
+
+    def test_the_line_report_counts_what_did_not_arrive(self):
+        for arrive, want in ((lambda n: n * .020, dict(lost=0, gap=20)),
+                             # Late packets that still come are a gap, not a loss.
+                             (lambda n: max(n * .020, 5.5) if n >= 250 else n * .020, dict(lost=0, gap=520)),
+                             (lambda n: n * .020 + (1.5 if n >= 250 else 0), dict(lost=1.5, gap=1520))):
+            line, now = Line(), [0.0]
+            with patch.object(media.time, 'monotonic', lambda: now[0]):
+                for n in range(500):
+                    now[0] = 100 + arrive(n)
+                    line.heard(bytes(320))
+            self.assertEqual(line.report(), want)
+        self.assertEqual(Line().report(), dict(lost=0, gap=0))
 
 
 if __name__ == '__main__':
