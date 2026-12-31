@@ -49,7 +49,7 @@ async function startOwnerSessionBroker() {
     const broker = new OwnerSessionBroker({ catalog, store, authority, assertBoundary,
       reloadCatalog: () => OwnerSessionCatalog.load(CATALOG_PATH),
       nativePermissions: true, assertAdmission(entry) {
-      assertBoundary(); assertOwnerHostHeadroom(); assertOwnerProcessPool(entry.endpoint.pid);
+      assertBoundary(); assertOwnerHostHeadroom({ message: true }); assertOwnerProcessPool(entry.endpoint.pid);
     } });
     runtime = createOwnerSessionServer(broker);
     await new Promise((resolve, reject) => {

@@ -39,3 +39,27 @@ test('metadata tolerates CPU saturation alone and fails closed under memory pres
   values['/proc/pressure/memory'] = 'some avg10=10.00 avg60=2.00';
   assert.throws(() => assertOwnerHostHeadroom({...options,metadataOnly:true}),{code:'OWNER_HOST_RESOURCE_PRESSURE'});
 });
+
+test('a message to a running session passes a busy host but keeps every reserve', () => {
+  const f = fixture();
+  // Highest values recorded during the refused call of December 31, 2026.
+  Object.assign(f.values, { '/proc/loadavg': '21.0 9.3 6.2 20/1100 12',
+    '/proc/pressure/cpu': 'some avg10=93.30 avg60=80.00', '/proc/pressure/memory': 'some avg10=20.80 avg60=4.00',
+    [`${f.pool}/memory.current`]: String(9.75 * GiB), '/proc/meminfo': 'MemAvailable: 8283750 kB\n' });
+  const message = { ...f.options, message: true };
+  assert.throws(() => assertOwnerHostHeadroom(f.options), { code: 'OWNER_HOST_RESOURCE_PRESSURE' });
+  assert.throws(() => assertOwnerHostHeadroom({ ...f.options, metadataOnly: true }), { code: 'OWNER_HOST_RESOURCE_PRESSURE' });
+  assert.deepEqual(assertOwnerHostHeadroom(message), { admitted: true });
+  for (const [key, value, code] of [
+    [`${f.pool}/memory.current`, String(10.5 * GiB), 'OWNER_HOST_RESOURCE_PRESSURE'],
+    [`${f.pool}/pids.current`, '4900', 'OWNER_HOST_RESOURCE_PRESSURE'],
+    ['/proc/meminfo', 'MemAvailable: 1000000 kB\n', 'OWNER_HOST_RESOURCE_PRESSURE'],
+    ['/proc/pressure/memory', '', 'OWNER_HOST_RESOURCE_UNVERIFIED'],
+    [`${f.pool}/memory.max`, String(20 * GiB), 'OWNER_HOST_POOL_UNBOUNDED'],
+  ]) {
+    const old = f.values[key]; f.values[key] = value;
+    assert.throws(() => assertOwnerHostHeadroom(message), { code }, key); f.values[key] = old;
+  }
+  assert.throws(() => assertOwnerHostHeadroom({ ...message, statfs: () => ({ bavail: 1, bsize: 4096 }) }),
+    { code: 'OWNER_HOST_DISK_PRESSURE' });
+});
