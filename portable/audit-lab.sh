@@ -40,7 +40,11 @@ for role in pbx voice controller; do
         --disable-telemetry --cache-dir "$out/cache" --format json --list-all-pkgs \
         --no-progress --output "$role.json" "$tag"
     if [[ "$secondary" == 1 ]]; then
-        ./grype "docker:$tag" --fail-on high -o json > "$role-grype.json"
+        ./grype "docker:$tag" --fail-on high -o json > "$role-grype.json" || {
+            jq -r '[.matches[] | select(.vulnerability.severity=="High" or .vulnerability.severity=="Critical")
+                    | [.vulnerability.severity,.vulnerability.id,.artifact.name,.artifact.version]] | unique[] | @tsv' "$role-grype.json"
+            exit 1
+        }
     fi
 done
 python3 -IB "$scan" finish "$archive" "$secondary"

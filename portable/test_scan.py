@@ -28,7 +28,8 @@ def populate(folder, meta):
 
 def evidence():
     return dict(descriptor=dict(name='grype', version='0.124.0', timestamp=date(-.1),
-                                db=dict(built=date(-9), valid=True, schemaVersion='v6.1.11')),
+                                db=dict(status=dict(built=date(-9), valid=True, schemaVersion='v6.1.11'),
+                                        providers=dict(ubuntu=dict(captured=date(-12), input='fixture')))),
                 matches=[], distro=dict(name='ubuntu', version='24.04'),
                 source=dict(type='image', target=dict(imageID=IMAGE)))
 
@@ -66,10 +67,10 @@ class Scanner(unittest.TestCase):
                     scan.select(root, '' if case == 'missing' else key, False, NOW)
 
     def test_backup_check(self):
-        self.assertEqual(scan.grype(evidence(), IMAGE, NOW), date(-9))
+        self.assertEqual(scan.grype(evidence(), IMAGE, NOW), (date(-9), 'fixture'))
         for field, value in (('built', date(-24)), ('valid', False), ('built', date(1)), ('schemaVersion', 'v5')):
             report = evidence()
-            report['descriptor']['db'][field] = value
+            report['descriptor']['db']['status'][field] = value
             with self.assertRaises(ValueError):
                 scan.grype(report, IMAGE, NOW)
         for key in ('ignoredMatches', 'matches'):

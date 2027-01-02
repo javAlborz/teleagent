@@ -72,7 +72,7 @@ def select(root, key, online, now):
 def grype(report, image, now):
     """Apply the same severity threshold to all matches, including any ignored by the CLI."""
     descriptor = report['descriptor']
-    db, distro, source = descriptor['db'], report['distro'], report['source']
+    db, distro, source = descriptor['db']['status'], report['distro'], report['source']
     require(descriptor['name'] == 'grype' and descriptor['version'] == '0.124.0'
             and source['type'] == 'image' and source['target']['imageID'] == image
             and distro['name'] == 'ubuntu' and distro['version'] == '24.04', 'wrong secondary scanner or image')
@@ -80,13 +80,16 @@ def grype(report, image, now):
     require(db['valid'] is True and not db.get('error') and db['schemaVersion'].startswith('v6.')
             and built <= created <= now and now-built < 23*HOUR and now-created < 2*HOUR,
             'stale or invalid secondary evidence')
+    ubuntu = descriptor['db']['providers']['ubuntu']
+    require(stamp(ubuntu['captured']) <= built and now-stamp(ubuntu['captured']) < 48*HOUR
+            and ubuntu.get('input'), 'invalid Ubuntu feed')
     for section in ('matches', 'ignoredMatches'):
         rows = report['matches'] if section == 'matches' else report.get(section, [])
         require(type(rows) is list, 'missing secondary match data')
         for match in rows:
             require(match['vulnerability']['severity'].lower() in ('negligible', 'low', 'medium', 'unknown'),
                     'secondary severity gate failed')
-    return db['built']
+    return db['built'], ubuntu['input']
 
 
 def finish(archive, backup, now):
