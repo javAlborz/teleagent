@@ -114,10 +114,12 @@ later work; merely finding a clone never grants write authority to it.
   current boot, listener ownership, and socket device/inode. Symlinked or
   other-user-writable endpoints fail. The session fingerprint also binds
   provider, session UUID, and workspace. Names and tmux titles are not identity.
-- Recent history is bounded, omits tool payloads, and uses existing credential
-  redaction. Claude reads at most 256 KiB from the exact session log; Codex caps
-  inbound frames and reads at most three turns. This is a recent-history view,
-  not a complete transcript or a guarantee of detecting every possible secret.
+- Recent history omits tool payloads and uses existing credential redaction.
+  Claude searches the exact session log backwards in 256 KiB blocks, up to
+  4 MiB. A read from the beginning uses only the first 256 KiB. Either search
+  examines at most 16,384 lines. Codex caps inbound frames and requests at
+  most three turns for a summary or six for a message selection. Older
+  messages can fall outside these limits. Redaction can miss secrets.
 - Delivery requires an exact signed `telecap2` request. The host verifies the
   signature and operation bindings itself. Capability replay consumption and
   delivery intent commit together with SQLite WAL and `synchronous=FULL` before

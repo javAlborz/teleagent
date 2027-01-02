@@ -551,9 +551,10 @@ speech and its final transcription before continuing.
 Named-session history supports first, previous, and second-to-last messages.
 Message ordinals count user and assistant text messages; “reply” selects
 assistant messages only. “One before that” continues the last selection.
-Reads remain bounded to six native Codex turns or a 256 KiB Claude history
-window, with at most a 2,000-character redacted message excerpt. The first
-message is read from the beginning, not the oldest item in a recent tail.
+Reads return a redacted excerpt of at most 2,000 characters. Codex searches
+up to six turns. Claude searches up to 4 MiB backwards through tool activity
+or the first 256 KiB for a request from the beginning. Either direction
+stops after 16,384 lines.
 Unavailable selections are reported explicitly, never replaced by a newer reply.
 
 Session inventory reads all names that fit in one response. For long catalogs,
