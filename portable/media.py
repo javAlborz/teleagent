@@ -134,7 +134,7 @@ class Gate:
             self.active = call
             self.journal.write(call, event='start', leg=leg)
             try:
-                async with asyncio.timeout(600):
+                async with asyncio.timeout(1800):
                     await self.conversation(reader, writer, call, leg)
             finally:
                 call.closed = True
@@ -167,7 +167,8 @@ class Gate:
                 mode = os.environ.get('PHONE_DIALOGUE', 'commands')
                 check(mode in MODES)
                 await send(voice, START, {'paired': paired, 'mode': mode, 'resume': leg == '77',
-                                          'selected': call.target is not None})
+                                          'selected': call.target is not None,
+                                          **({'speech': call.preferences.speech._asdict()} if mode == 'natural' else {})})
 
             async def incoming():
                 while call.live():
@@ -215,6 +216,7 @@ class Gate:
                             result['receipt'] = True
                         if mode == 'natural':
                             draft = call.draft
+                            result['speech'] = call.preferences.speech._asdict()
                             result['outcome'] = call.outcome
                             result['scene'] = call.scene()
                             # The voice answers in its own words. There is no line to read out.
@@ -239,7 +241,8 @@ class Gate:
                         news, said = found
                         self.journal.write(call, event='news', answered=said)
                         call.record(('phone', said))
-                        await send(voice, ANSWER, {'news': news, 'session': 0, 'said': said, 'scene': call.scene()})
+                        await send(voice, ANSWER, {'news': news, 'session': 0, 'said': said, 'scene': call.scene(),
+                                                   'unsent': call.past and call.past['unsent'] and call.past['unsent']['note']})
                 except Exception:
                     # Each request still looks for itself.
                     return
@@ -249,10 +252,12 @@ class Gate:
                 while call.live():
                     await asyncio.sleep(.25)
                     for watch in list(call.watches.values()):
-                        if call.draft or pending or time.monotonic() < watch['due']:
+                        if not call.preferences.speech.updates or call.draft or pending or time.monotonic() < watch['due']:
                             continue
                         try:
                             async with call.line:
+                                if not call.preferences.speech.updates:
+                                    break
                                 news = await call.poll(watch)
                                 said = call.quoting
                         except Exception:

@@ -8,6 +8,44 @@ const { sessionError, endpointIdentity, assertSameIdentity } = require('./owner-
 const { boundedMessages, validateSelection, selectMessage } = require('./owner-session-history');
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const HISTORY_BLOCK = 256 * 1024;
+const HISTORY_TAIL = 4 * 1024 * 1024;
+const HISTORY_LINES = 16_384;
+
+function readBlock(fd, offset, length) {
+  const buffer = Buffer.alloc(length);
+  if (fs.readSync(fd, buffer, 0, length, offset) !== length) {
+    throw sessionError('OWNER_SESSION_HISTORY_CHANGED');
+  }
+  return buffer;
+}
+
+// Read the newest lines first. A busy tool can fill several blocks between
+// replies. Join fragments as bytes so a split UTF-8 character stays intact.
+function* recentLines(fd, size) {
+  const floor = Math.max(0, size - HISTORY_TAIL);
+  const fragments = [];
+  let end = size;
+  while (end > floor) {
+    const start = Math.max(floor, end - HISTORY_BLOCK);
+    const block = readBlock(fd, start, end - start);
+    let right = block.length;
+    while (right > 0) {
+      const newline = block.lastIndexOf(10, right - 1);
+      const part = block.subarray(newline + 1, right);
+      if (newline < 0 && start > 0) {
+        // At the scan limit this leading fragment must never become a record.
+        fragments.unshift(part);
+        break;
+      }
+      const line = fragments.length ? Buffer.concat([part, ...fragments]) : part;
+      fragments.length = 0;
+      if (line.length) yield line.toString('utf8');
+      right = newline;
+    }
+    end = start;
+  }
+}
 
 // The registration file, not the pane name or command line, identifies the
 // current session after /resume. Only operator-selected registrations are read.
@@ -109,18 +147,21 @@ class OwnerClaudeClient {
     let latestReply = null;
     let completed = false;
     let bound = !binding;
+    let sawUser = false;
+    const fromStart = selection?.anchor === 'start';
     try {
       const stat = fs.fstatSync(fd);
       if (!stat.isFile() || stat.uid !== this.registration.uid || (stat.mode & 0o022)) {
         throw sessionError('OWNER_SESSION_HISTORY_UNSAFE');
       }
-      const start = selection?.anchor === 'start' ? 0 : Math.max(0, stat.size - 256 * 1024);
-      limited = stat.size > 256 * 1024;
-      const buffer = Buffer.alloc(Math.min(stat.size, 256 * 1024));
-      const bytes = fs.readSync(fd, buffer, 0, buffer.length, start);
-      const lines = buffer.subarray(0, bytes).toString('utf8').split('\n');
-      if (start) lines.shift(); // Never interpret a partial leading JSON record.
+      limited = stat.size > HISTORY_BLOCK;
+      const lines = fromStart
+        ? readBlock(fd, 0, Math.min(stat.size, HISTORY_BLOCK)).toString('utf8').split('\n')
+        : recentLines(fd, stat.size);
+      let remaining = HISTORY_LINES;
       for (const line of lines) {
+        // Bound parse work even if a log contains millions of tiny or malformed lines.
+        if (remaining-- === 0) { limited = true; break; }
         let record;
         try { record = JSON.parse(line); } catch { continue; }
         // Native inbox messages are metadata user records. Their native origin
@@ -131,29 +172,39 @@ class OwnerClaudeClient {
             record.isSidechain || (record.isMeta && !peer) || record.toolUseResult) continue;
         const content = record.message?.content;
         const text = typeof content === 'string' ? content : Array.isArray(content)
-          ? content.filter((part) => part.type === 'text' && typeof part.text === 'string')
+          ? content.filter((part) => part?.type === 'text' && typeof part.text === 'string')
             .map((part) => part.text).join('\n') : '';
-        // Tool-result records are not a new caller turn. A real new user
-        // message clears the previous reply, including when the tail is clipped.
-        if (text.trim() && record.type === 'user') {
-          latestReply = null;
-          completed = false;
+        if (!text.trim()) continue;
+        if (selection) {
+          if (selection.role === 'any' || record.type === selection.role) messages.push({ role: record.type, text });
+          if (messages.length === selection.index) break;
+          continue;
+        }
+        // Scanning backwards, only the first real user message can bind the
+        // latest reply. Never look past it for a matching older operation.
+        if (!sawUser && record.type === 'user') {
+          sawUser = true;
           bound = !binding || (binding.messageId
             ? peer && record.origin.msg_id === binding.messageId
             : !peer && text.endsWith(`\n[teleagent-operation:${binding.operationId}]`));
-        } else if (bound && text.trim() && record.type === 'assistant') {
+          if (binding) break;
+        } else if (!sawUser && !latestReply && record.type === 'assistant') {
           latestReply = boundedMessages([{ role: 'assistant', text }])[0] || null;
           completed = record.message?.stop_reason === 'end_turn';
         }
-        messages.push({ role: record.type, text });
+        if (!binding) {
+          messages.push({ role: record.type, text });
+          if (messages.length === 6) break;
+        }
       }
     } finally { fs.closeSync(fd); }
     this.assertIdentity();
+    if (!fromStart) messages.reverse();
     if (selection) return selectMessage(messages, selection, { limited });
     const status = this.read(sessionId).status;
     return { messages: binding ? [] : boundedMessages(messages), limited: true,
       latestTurn: { status: status === 'busy' ? 'inProgress'
-        : status === 'idle' && completed ? 'completed' : 'unknown', reply: latestReply } };
+        : status === 'idle' && bound && completed ? 'completed' : 'unknown', reply: bound ? latestReply : null } };
   }
 
   async deliver({ threadId, message, messageId = crypto.randomUUID() }) {

@@ -237,6 +237,11 @@ def headline(text, words=20):
     return ' '.join(parts) if len(parts) <= words else ' '.join(parts[:words]) + ', and so on.'
 
 
+def expires(message):
+    # Allow time to play every part before the caller can agree.
+    return time.monotonic() + 90 + (len(message) // 6 if len(message) > 400 else 0)
+
+
 def toolong(message, limit=400):
     if len(message) <= limit:
         return None
@@ -469,7 +474,7 @@ class Memory:
             self.path.parent.mkdir(mode=0o700, exist_ok=True)
             save(self.path, encode(dict(
                 at=now, talk=talk[-16:], about=about,
-                sent=[*past['sent'], *([call.began, dict(sent, message=sent['message'][:600])] for sent in call.sent if 'to' in sent)][-5:],
+                sent=[*past['sent'], *([call.began, dict(sent, message=sent['message'][:1600])] for sent in call.sent if 'to' in sent)][-5:],
                 unsent=call.draft.unsent() if call.draft else call.unsent_at_goodbye,
                 follow=follow[-5:])))
         except (OSError, TypeError, ValueError):
@@ -515,7 +520,7 @@ class Call:
         self.line = asyncio.Lock()
         self.closed = False
         self.busy = False
-        self.deadline = time.monotonic() + 600
+        self.deadline = time.monotonic() + 1800
 
     def live(self):
         return (not self.closed and self.connected() and self.ledger.unlocked()
@@ -554,6 +559,10 @@ class Call:
             async with self.line:
                 row = next((row for row in self.rows if row and row['target'] == target), None)
                 if not row or target in self.watches:
+                    continue
+                if not self.preferences.speech.updates:
+                    self.follow(self.rows.index(row) + 1, row, sent=silent)
+                    self.watches[target]['seen'] = seen
                     continue
                 try:
                     reply = await self.channel.request(self.request('read', f'since{n}', target=target, index=1), self.live)
@@ -618,6 +627,8 @@ class Call:
             scene.pop('before', None)
         while scene['messages'] and len(encode(scene)) > 30000:
             scene['messages'] = scene['messages'][1:]
+        while scene['sent'] and len(encode(scene)) > 30000:
+            scene['sent'] = scene['sent'][1:]
         return scene
 
     def tell(self, row, reply, which):
@@ -805,7 +816,7 @@ class Call:
             # It belongs to the session that is still to be started.
             return await self.plan(**previous.start, message=message)
         message = plain(message.replace('\u2019', "'"))
-        if long := toolong(message):
+        if long := toolong(message, 1600):
             return long
         word = to.casefold().removeprefix('session ').strip()
         target = previous.target if previous and previous.target and not previous.start else self.target
@@ -827,7 +838,7 @@ class Call:
         if 'outcome_unknown' in earlier:
             return f'Session {slot} may already have that. ' + UNCERTAIN
         self.draft = Draft(secrets.token_hex(8), slot, row and row['target'], row and row['label'],
-                           message, len(earlier), time.monotonic() + 90)
+                           message, len(earlier), expires(message))
         return reply or self.draft.aloud()
 
     async def natural(self, action, slot, arg, read, words, fields=None):
@@ -862,7 +873,7 @@ class Call:
             return await self.propose('selected', draft.plus(added(said)), draft), None
         if len(said.split()) > 2:
             # More than a yes. The next one must follow a full readback that says nothing changed.
-            self.draft = draft._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90, unchanged=True)
+            self.draft = draft._replace(key=secrets.token_hex(8), expires=expires(draft.message), unchanged=True)
             return self.draft.aloud(), None
         if action == 'unsure':
             action, arg = 'clarify', 'unclear'
@@ -909,7 +920,7 @@ class Call:
         if action == 'cancel':
             return (f"Dropped. Nothing was {'started' if draft.start else 'sent'}." if draft else 'Nothing is waiting.'), None
         if action in ('confirm', 'repeat', 'clarify') and draft:
-            self.draft = draft._replace(expires=time.monotonic() + 90, early=False)
+            self.draft = draft._replace(expires=expires(draft.message), early=False)
             if action == 'clarify' and arg == 'two_agents':
                 return REASONS[arg], None
             if action == 'clarify':
@@ -935,7 +946,7 @@ class Call:
             if self.puzzled > 1:
                 return HELP, None
             return REASONS[arg], None
-        if draft and action in ('list', 'groups', 'group', 'search', 'page', 'current', 'answer'):
+        if draft and action in ('list', 'groups', 'group', 'search', 'page', 'current', 'answer', 'settings', 'speech'):
             # Looking something up keeps the wording. A new key makes a later agreement read it again.
             self.draft = draft._replace(key=secrets.token_hex(8))
         self.dropped = draft is not None and self.draft is None
@@ -958,7 +969,7 @@ class Call:
                 self.sent.pop()
                 self.delivery, self.outcome = None, False
                 # Keep the plan. A later yes counts only after this new readback.
-                self.draft = draft._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90, unchanged=False, refused=True)
+                self.draft = draft._replace(key=secrets.token_hex(8), expires=expires(draft.message), unchanged=False, refused=True)
                 return self.draft.aloud()
             if state != 'outcome_unknown':
                 check(re.fullmatch('[a-f0-9]{64}', reply['target']))
@@ -976,6 +987,8 @@ class Call:
         self.follow(len(self.catalog), row, sent=True)
         self.ledger.select(self.thread, row['target'])
         self.target = row['target']
+        if not self.preferences.speech.updates:
+            return f'Started {draft.label} in {group}. Automatic updates are off.'
         return f'Started {draft.label} in {group}. I can reach it in a minute or two, and will read its messages as they arrive.'
 
     def leaving(self, to, message, unsure):
@@ -1044,7 +1057,7 @@ class Call:
     async def act(self, item, text, *, tool=None, direct=False, words=None, turn=None,
                   natural=False, read=None):
         check(self.live() and not self.busy and re.fullmatch('[a-zA-Z0-9_-]{1,128}', item))
-        check(item not in self.seen and len(self.seen) < 200)
+        check(item not in self.seen and len(self.seen) < 600)
         self.seen.add(item)
         self.busy = True
         self.refusals = []
@@ -1055,7 +1068,7 @@ class Call:
         try:
             if direct or natural:
                 check(tool is not None and text is None)
-                check(type(turn) is int and self.last_turn < turn <= 200)
+                check(type(turn) is int and self.last_turn < turn <= 600)
                 focused = focused and turn == self.last_turn + 1
                 self.last_turn = turn
             if tool is None:
@@ -1113,6 +1126,8 @@ class Call:
                 if not row:
                     return 'No instruction recorded in this thread.'
                 return receipt(row[0])
+            if action == 'speech':
+                return self.preferences.customize(**arg)
             if action == 'settings':
                 before = self.preferences.current
                 result = self.preferences.respond(arg)
@@ -1312,6 +1327,8 @@ class Call:
                 return result
             watched = self.watches.get(row['target']) if natural else None
             if natural and action == 'read' and arg == 'next':
+                if not self.preferences.speech.updates:
+                    return 'Automatic updates are off. Say resume automatic updates first.'
                 self.follow(rows.index(row) + 1, row)
                 self.ledger.select(self.thread, row['target'])
                 self.target = row['target']
@@ -1338,7 +1355,7 @@ class Call:
                         return refusal(self.refusals[-1]) + ' Please try again shortly.'
                     # Keep the wording. A later yes counts only after this new readback.
                     self.outcome = False
-                    self.draft = agreement._replace(key=secrets.token_hex(8), expires=time.monotonic() + 90,
+                    self.draft = agreement._replace(key=secrets.token_hex(8), expires=expires(agreement.message),
                                                     unchanged=False, refused=True, reason=self.refusals[-1])
                     return self.draft.aloud()
                 check(self.live())
@@ -1374,7 +1391,7 @@ class Call:
                     if watched['seen'] not in (None, mark(reply['text'])):
                         watched['new'] = True
                     watched['seen'] = mark(reply['text'])
-                    if arg == 'last' and not watched['new']:
+                    if arg == 'last' and self.preferences.speech.updates and not watched['new']:
                         if len(reply['text'].split()) <= 15:
                             # It may have answered with the same words again.
                             self.rest = None
@@ -1387,6 +1404,8 @@ class Call:
                 return ('Clipped reply. ' if reply['clipped'] else 'Reply. ') + reply['text']
             if action == 'send' and natural:
                 self.follow(slot, row, sent=True)
+                if not self.preferences.speech.updates:
+                    return f"Sent to {row['label']}. Automatic updates are off."
                 return f"Sent to {row['label']}. I will read its messages as they arrive."
             if action == 'send':
                 return receipt(state)

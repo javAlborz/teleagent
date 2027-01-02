@@ -1,4 +1,4 @@
-"""Presentation settings only. No prompts, addresses, target IDs or executable values."""
+"""Caller speech preferences and list presentation. External proposals can only change lists."""
 import json
 import os
 from pathlib import Path
@@ -43,36 +43,77 @@ def profile(obj):
     return Profile(**obj)
 
 
+class Speech(NamedTuple):
+    prefix: str = ''
+    language: str = ''
+    style: str = ''
+    updates: bool = True
+
+    def validate(self):
+        for value in (self.prefix, self.language, self.style):
+            check(type(value) is str and value.isprintable() and value.strip() == value)
+        check(type(self.updates) is bool and len(self.style) <= 160)
+        for value in (self.prefix, self.language):
+            check(not value or len(value) <= 36 and re.fullmatch(r"[^\W\d_]+(?:[ '-][^\W\d_]+){0,3}", value))
+            check(not re.search(r'(?i)\b(?:affirmative|affirmed|affirm|negative|cancel|sent|send|started|saved)\b', value))
+        return self
+
+
+class Settings(NamedTuple):
+    lists: Profile = Profile()
+    speech: Speech = Speech()
+
+    def summary(self):
+        voice = self.speech
+        return (self.lists.summary() + (f' Sentence prefix, {voice.prefix}.' if voice.prefix else '')
+                + (f' Language, {voice.language}.' if voice.language else '')
+                + (f' Style, {voice.style}.' if voice.style else '')
+                + ('' if voice.updates else ' Automatic updates off.'))
+
+    def record(self):
+        data = self.lists._asdict()
+        if self.speech != Speech():
+            data['speech'] = self.speech._asdict()
+        return data
+
+
+def settings(data):
+    check(type(data) is dict)
+    voice = data.pop('speech', {})
+    check(type(voice) is dict)
+    return Settings(profile(data), Speech(**voice).validate())
+
+
 def unique(pairs):
     result = dict(pairs)
     check(len(result) == len(pairs))
     return result
 
 
-def decode(raw):
-    check(0 < len(raw) <= LIMIT)
+def decode(raw, limit=LIMIT):
+    check(0 < len(raw) <= limit)
     return json.loads(raw.decode('ascii'), object_pairs_hook=unique)
 
 
-def read(path):
+def read(path, limit=LIMIT):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(fd)
         check(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
               and info.st_nlink == 1 and not info.st_mode & 0o077)
-        return decode(stream.read(LIMIT + 1))
+        return decode(stream.read(limit + 1), limit)
 
 
 def saved(root):
     try:
-        record = read(root / SAVED)
+        record = read(root / SAVED, 8192)
     except FileNotFoundError:
-        return 0, Profile(), None
+        return 0, Settings(), None
     check(type(record) is dict and set(record) == {'revision', 'active', 'previous'})
     revision = record['revision']
     check(type(revision) is int and 1 <= revision < 2**63)
     previous = record['previous']
-    return revision, profile(record['active']), None if previous is None else profile(previous)
+    return revision, settings(record['active']), None if previous is None else settings(previous)
 
 
 def change(words):
@@ -115,16 +156,41 @@ class Preferences:
             self.base = None
 
     @property
+    def active(self):
+        return self.draft or (self.base[1] if self.base else Settings())
+
+    @property
     def current(self):
-        return self.draft or (self.base[1] if self.base else Profile())
+        return self.active.lists
+
+    @property
+    def speech(self):
+        return self.active.speech
+
+    def customize(self, option, value, heard):
+        try:
+            if option == 'updates':
+                check(value in ('on', 'off'))
+                voice = self.speech._replace(updates=value == 'on')
+            else:
+                check(option in ('prefix', 'style', 'language'))
+                if value == 'clear':
+                    value = ''
+                else:
+                    value = value.rstrip('.!?')
+                    check(value and value.casefold() in heard.casefold())
+                voice = self.speech._replace(**{option: value})
+            return self.preview(self.active._replace(speech=voice.validate()))
+        except ERRORS:
+            return 'Try a shorter speech preference in your own words. Settings unchanged.'
 
     def commit(self, active, previous):
         if not self.base or saved(self.root) != self.base:
             return 'Settings changed or unavailable. Check again on a new call.'
         revision = self.base[0] + 1
         check(revision < 2**63)
-        record = dict(revision=revision, active=active._asdict(),
-                      previous=previous._asdict() if previous else None)
+        record = dict(revision=revision, active=active.record(),
+                      previous=previous.record() if previous else None)
         save(self.root / SAVED, encode(record))
         self.base = revision, active, previous
         self.draft = None
@@ -137,11 +203,11 @@ class Preferences:
                     'Say keep these settings or discard preview.')
         if option == 'show':
             scope = 'Preview' if self.draft else 'Saved' if self.base and self.base[0] else 'Default'
-            return scope + '. ' + self.current.summary()
+            return scope + '. ' + self.active.summary()
         if option in ('discard', 'undo') and self.draft:
             self.draft = None
             self.just_saved = False
-            return 'Preview discarded. ' + self.current.summary()
+            return 'Preview discarded. ' + self.active.summary()
         if option == 'discard':
             return 'No preview to discard.'
         try:
@@ -166,7 +232,7 @@ class Preferences:
                 check(self.root is not None)
                 candidate = profile(read(self.root / PROPOSAL))
             elif option == 'reset':
-                candidate = Profile()
+                candidate = Settings()
             elif option in ('names', 'full'):
                 candidate = self.current._replace(detail=option)
             elif option in ('original', *PRIORITIES):
@@ -181,6 +247,8 @@ class Preferences:
         return self.preview(candidate)
 
     def preview(self, candidate):
+        if isinstance(candidate, Profile):
+            candidate = self.active._replace(lists=candidate)
         self.draft = candidate
         self.just_saved = False
         return 'Preview. ' + candidate.summary() + ' Say keep these settings or discard preview.'
@@ -200,7 +268,7 @@ class Preferences:
 
 def operator(action, root, source):
     if action == 'export':
-        return encode(saved(root)[1]._asdict())
+        return encode(saved(root)[1].lists._asdict())
     check(action in ('check', 'propose'))
     body = encode(profile(decode(source.read(LIMIT + 1)))._asdict())
     if action == 'propose':

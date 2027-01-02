@@ -106,12 +106,13 @@ class Pairing(unittest.IsolatedAsyncioTestCase):
             for release in ('before', 'now'):
                 (root / 'versions' / release).mkdir(parents=True)
             (root / 'versions/now/wide').touch()
+            (root / 'versions/now/long-calls').touch()
             files = root / 'pjsip.conf', root / 'private/lines.conf'
             new = CLI['sip']('10.0.0.1', 'sample')
             narrow = new.replace('allow=opus\n', ''), old
             for path, text in zip(files, narrow):
                 path.write_text(text)
-            wide = new, old
+            wide = new, old.replace('=600)', '=1800)')
             for i in ids:
                 wide = new, wide[1].replace(f'AudioSocket({i},controller:9091)', f'Dial(AudioSocket/controller:9091/{i}/c(slin24),10)')
             # An upgrade, the same release again, a rollback, and the next upgrade.

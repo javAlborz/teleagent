@@ -75,7 +75,7 @@ def initialize(directory, address, lab, identity=None, name=None):
     lines = '[handset]\n'
     for leg, secret in doors.items():
         lines += (f'exten => {leg},1,Answer()\n'
-                  ' same => n,Set(TIMEOUT(absolute)=600)\n'
+                  ' same => n,Set(TIMEOUT(absolute)=1800)\n'
                   f' same => n,Dial(AudioSocket/controller:9091/{secret}/c(slin24),10)\n'
                   ' same => n,Hangup()\n')
     save(owner/'doors',json.dumps(doors).encode())
