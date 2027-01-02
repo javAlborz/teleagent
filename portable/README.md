@@ -239,9 +239,23 @@ needs operator review before returning the handset to service.
 
 Two hosted jobs build normalized images using pinned [Ubuntu snapshot](https://snapshot.ubuntu.com/)
 indexes. Both test the images they export. A comparison job checks the
-complete offline archives byte for byte. The inventory job records packages
-and security findings for each image. A successful inventory job means the
-report was produced. Check the findings before considering release.
+complete offline archives byte for byte. The inventory job checks all three
+images for secrets and high or critical findings. Both repositories
+maintain their own Trivy database snapshots on their default branches.
+Every six hours a read-only workflow fetches the published database.
+It saves the database and metadata together under their SHA-256 digests.
+A download with an identical or older publication time cannot replace
+a newer snapshot. A cache miss still permits a fresh publisher download.
+
+The scan selects the newest usable snapshot. Close to expiry or during
+a publisher outage, all three images must also pass Grype against an
+independent database less than 24 hours old. Trivy still checks secrets,
+packages and vulnerabilities. The grace period ends at the earlier of
+72 hours after publication or 48 hours after the original next update.
+The checks reserve an hour for signing and verification. A missing,
+expired or mismatched secondary report stops a fallback release.
+Neither copying a database nor downloading it again resets its age.
+
 No application job signs or approves a release. These remain development
 artifacts until the independent authority verifies the complete source,
 build isolation, inventories, scans and exact release identity. A signed
@@ -295,6 +309,33 @@ Settings never change enrollment, target numbers, selection, history,
 instruction text, duplicate detection or extension 9. A window can be
 visible without any enrolled session. In names-only mode, use full details
 to disambiguate similar names before addressing a session.
+
+#### Change how the phone speaks
+
+In a paired `natural` call, try one preference at a time.
+
+| Say | What changes |
+| --- | --- |
+| “Start every sentence with Bojangles.” | Ask the reader to use that prefix on ordinary responses. |
+| “Be more concise from now on.” | Set a style preference in your own words, up to 160 characters. |
+| “Respond in Danish.” | Change the spoken language for ordinary responses. |
+| “Stop announcing automatic updates.” | Pause announcements. You can still ask for the last message. |
+| “Resume automatic updates.” | Resume announcements for followed sessions. |
+
+Preview, save, discard and undo work on the combined settings. You can
+also ask to clear just the prefix, language or style. Prefixes and
+languages take up to four words and 36 characters. Speech preferences
+guide a model and can be missed. Readbacks, confirmation, delivery
+receipts and direct agent quotations retain their own wording. Changing
+settings during a draft requires another readback. The model that decides
+what action to propose gets no custom instructions from these settings.
+
+Only the caller can set speech preferences. Agent proposals, operator
+imports and exports still use the three list fields. A previous release
+can read list-only saves. If rolling back after saving speech preferences,
+clear them and save twice with different list settings first, or keep
+the file for the new version. Older releases fall back to defaults if
+they find fields they do not recognize.
 
 #### Try an agent proposal during the same call
 
@@ -391,8 +432,11 @@ an explicit number. Each decision sees only this utterance and whether
 a selection exists. Spoken results are generated separately with tools off.
 Speech recognition and spoken summaries can be wrong. Check the original
 agent when an outcome matters. Interrupting playback cannot retract an
-instruction already handed to the controller. No mode automatically retries
-or switches models. To revert an experiment restore the default settings
+instruction already handed to the controller. A paired natural call can reconnect to the
+same voice model once after a connection loss or recoverable provider
+error. It retains the controller's record of the call and clears partial
+audio and readback approval. It never resubmits a request during recovery.
+Check the last result before repeating any instruction. To revert an experiment restore the default settings
 between calls and restart the affected service.
 
 In `direct`, say “tell session three to run the tests” in one breath.
@@ -528,7 +572,16 @@ agreement counts only when all of these hold.
   gets only the audio. It knows nothing of the draft, the question, the call or
   what an agent wrote, so none of those can suggest an answer to it.
 
-A new request, hangup, lock or 90 idle seconds discards the draft. Looking
+A call can last up to 30 minutes or 600 requests. A message to an
+existing session may contain up to 1,600 characters. Above 400 characters,
+the phone reads it in parts. Every part must match and finish playing
+before you can approve the whole message. The phone sends it once.
+New sessions still take up to 400 characters for their first task.
+During readback, say “wait” to pause and “continue” to resume. A yes
+while paused resumes the readback and cannot authorize a send.
+
+A new request, hangup, lock or 90 idle seconds discards the draft. Longer
+messages get additional time to play. Looking
 something up or asking a question keeps the wording and requires another
 readback. The usual session identity, activity, lock and duplicate checks run
 after that.

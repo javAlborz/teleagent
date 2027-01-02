@@ -106,6 +106,9 @@ def tune(release):
     save(phone, (text.replace('allow=ulaw\n', 'allow=opus\nallow=ulaw\n') if wide else text).encode())
     text, count = re.subn(r'(?<=n,)(?:Dial.)?AudioSocket.*?([0-9a-f-]{36}).*', lambda m: dial(m[1], wide), lines.read_text())
     check(count == 3)
+    seconds = 1800 if (ROOT / 'versions' / release / 'long-calls').exists() else 600
+    text, count = re.subn(r'TIMEOUT\(absolute\)=(?:600|1800)\)', f'TIMEOUT(absolute)={seconds})', text)
+    check(count == 3)
     save(lines, text.encode())
     for path in (phone, lines):
         os.chown(path, 20101, 20101)
@@ -116,7 +119,7 @@ def routes(root):
     lines = '[handset]\n'
     for extension, secret in doors.items():
         lines += (f'exten => {extension},1,Answer()\n'
-                  ' same => n,Set(TIMEOUT(absolute)=600)\n'
+                  ' same => n,Set(TIMEOUT(absolute)=1800)\n'
                   f' same => n,{dial(secret)}\n'
                   ' same => n,Hangup()\n')
     save(root / 'private/lines.conf', lines.encode())
@@ -202,6 +205,7 @@ def stage():
     version = Path(tempfile.mkdtemp(dir=directory, prefix='pilot-'))
     save(version / 'images', encode(images))
     save(version / 'wide', b'')
+    save(version / 'long-calls', b'')
     shutil.copyfile(SOURCE / 'compose.yaml', version / 'compose.yaml')
     return version.name
 

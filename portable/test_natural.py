@@ -608,20 +608,20 @@ class Drafts(test_sessions.RelayTests):
 
     async def test_instruction_length_feedback(self):
         # The limit is in characters. The same space fits more short words.
-        exact = 'test ' * 79 + 'tests'
+        exact = 'test ' * 319 + 'tests'
         self.assertIn('Shall I send it?', await self.say(ask('2', exact)))
-        for message, count, capacity in [(exact + '.', 80, 79), ('a ' * 201 + 'b', 202, 200)]:
+        for message, count, capacity in [(exact + '.', 320, 319), ('a ' * 801 + 'b', 802, 800)]:
             reply = await self.say(ask('2', message))
             self.assertIn('Nothing was sent.', reply)
             self.assertIn('too long', reply)
-            self.assertIn('400 characters', reply)
+            self.assertIn('1600 characters', reply)
             self.assertIn(f'about {count} words', reply)
             self.assertIn(f'about {capacity} words', reply)
             self.assertIsNone(self.call.draft)
             self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.')))
-        reply = await self.say(ask('2', 'x' * 401))
+        reply = await self.say(ask('2', 'x' * 1601))
         self.assertIn('1 word.', reply)
-        self.assertIn('about 66 typical words', reply)
+        self.assertIn('about 266 typical words', reply)
         self.assertIn('Nothing is waiting', await self.say(answer('Affirmative.')))
         self.assertNotIn('prepare', self.fixture.routes)
         self.assertFalse(self.fixture.sent)
