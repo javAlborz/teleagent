@@ -2,6 +2,7 @@
 # Development evidence only. Signed production decisions belong to the authority.
 set -euo pipefail
 test "$#" = 1
+scan=$(realpath "$(dirname "$0")/scan.py")
 archive=$(realpath "$1")
 out="$RUNNER_TEMP/portable-audit"
 mkdir -m 0700 "$out"
@@ -13,7 +14,22 @@ echo 'bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea  trivy.ta
 tar -xOzf trivy.tar.gz trivy > trivy
 echo '0e69edd134a3c338baa1a6806920773615d682b18cbc6a0cba2a3b658ef9b63e  trivy' | sha256sum --check
 chmod 0700 trivy
-./trivy image --download-db-only --cache-dir "$out/cache" --disable-telemetry --no-progress
+origin=online
+./trivy image --download-db-only --cache-dir "$out/download" --disable-telemetry --no-progress || origin=offline
+secondary=$(python3 -IB "$scan" select "$origin")
+if [[ "$secondary" == 1 ]]; then
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --retry 3 --max-time 180 --output grype.tar.gz \
+        https://github.com/anchore/grype/releases/download/v0.124.0/grype_0.124.0_linux_amd64.tar.gz
+    echo 'eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe  grype.tar.gz' | sha256sum --check
+    tar -xOzf grype.tar.gz grype > grype
+    chmod 0700 grype
+    export GRYPE_DB_CACHE_DIR="$out/grype-db" GRYPE_CHECK_FOR_APP_UPDATE=false GRYPE_TIMESTAMP=true
+    export GRYPE_DB_VALIDATE_AGE=true GRYPE_DB_MAX_ALLOWED_BUILT_AGE=24h GRYPE_DB_VALIDATE_BY_HASH_ON_START=true
+    ./grype db update
+    export GRYPE_DB_AUTO_UPDATE=false
+    ./grype db status -o json | jq -e '.valid == true'
+fi
 tar -xOf "$archive" images.tar > images.tar
 docker load -i images.tar
 for role in pbx voice controller; do
@@ -23,45 +39,8 @@ for role in pbx voice controller; do
         --image-src docker --skip-db-update --skip-java-db-update --skip-check-update \
         --disable-telemetry --cache-dir "$out/cache" --format json --list-all-pkgs \
         --no-progress --output "$role.json" "$tag"
+    if [[ "$secondary" == 1 ]]; then
+        ./grype "docker:$tag" --fail-on high -o json > "$role-grype.json"
+    fi
 done
-python3 -I - "$archive" <<'PY'
-import datetime, hashlib, json, pathlib, sys
-p = pathlib.Path
-metadata = json.loads(p('cache/db/metadata.json').read_bytes())
-expires = datetime.datetime.fromisoformat(metadata['NextUpdate'].replace('Z','+00:00'))
-if expires <= datetime.datetime.now(datetime.timezone.utc):
-    raise SystemExit('scanner database expired')
-with open(sys.argv[1], 'rb') as f:
-    summary = {'sha256':hashlib.file_digest(f, 'sha256').hexdigest(),
-               'releaseApproved':False, 'dbUpdated':metadata['UpdatedAt'], 'images':{}}
-for role in ('pbx','voice','controller'):
-    data = json.loads(p(role+'.json').read_bytes())
-    image = p(role+'.digest').read_text().strip()
-    if data['Metadata']['ImageID'] != image or data['Metadata']['OS']['Family'] != 'ubuntu':
-        raise SystemExit('scanner image identity differs')
-    packages, issues, secrets = set(), set(), 0
-    for target in data['Results']:
-        for pkg in target.get('Packages', []):
-            epoch = str(pkg.get('Epoch') or 0)
-            release = pkg.get('Release') or ''
-            version = (epoch + ':' if epoch != '0' else '') + pkg['Version']
-            packages.add((pkg['Name'], version + ('-' + release if release else '')))
-        issues.update((x['Severity'],x['VulnerabilityID'],x['PkgName'],x.get('FixedVersion',''))
-                      for x in target.get('Vulnerabilities', []))
-        secrets += len(target.get('Secrets', []))
-    required = {'pbx':'asterisk','voice':'python3-websockets','controller':'python3'}[role]
-    if required not in {name for name,version in packages} or len(packages) < 40:
-        raise SystemExit('incomplete package coverage')
-    if role == 'pbx':
-        names = {name for name,version in packages}
-        if 'teleagent-asterisk-modules' not in names or names & {'asterisk-modules','liblua5.1-0'}:
-            raise SystemExit('unexpected PBX module inventory')
-    inventory = json.dumps(sorted(packages),separators=(',',':')).encode()
-    p(role+'-packages.json').write_bytes(inventory)
-    summary['images'][role] = dict(digest=image, packages=len(packages),
-        inventory=hashlib.sha256(inventory).hexdigest(), secrets=secrets, findings=sorted(issues))
-    print(role, len(packages), 'packages,', len(issues), 'high or critical findings,', secrets, 'secrets')
-    for issue in sorted(issues)[:10]:
-        print(*issue)
-p('summary.json').write_text(json.dumps(summary, sort_keys=True, indent=2))
-PY
+python3 -IB "$scan" finish "$archive" "$secondary"

@@ -119,7 +119,19 @@ jobs:
         with:
           name: unsigned-lab-inputs-a
           path: inputs
+      - name: Restore the last published Trivy database if available
+        id: database
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/teleagent-vulndb/db/trivy.db
+            ${{ runner.temp }}/teleagent-vulndb/db/metadata.json
+          key: ta-db-v1-latest
+          restore-keys: ta-db-v1-
+          fail-on-cache-miss: false
       - name: Inventory the unsigned images and record security findings
+        env:
+          TELEAGENT_DB_CACHE_KEY: ${{ steps.database.outputs.cache-matched-key }}
         run: bash portable/audit-lab.sh inputs/lab.tar
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

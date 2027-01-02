@@ -239,9 +239,23 @@ needs operator review before returning the handset to service.
 
 Two hosted jobs build normalized images using pinned [Ubuntu snapshot](https://snapshot.ubuntu.com/)
 indexes. Both test the images they export. A comparison job checks the
-complete offline archives byte for byte. The inventory job records packages
-and security findings for each image. A successful inventory job means the
-report was produced. Check the findings before considering release.
+complete offline archives byte for byte. The inventory job checks all three
+images for secrets and high or critical findings. Both repositories
+maintain their own Trivy database snapshots on their default branches.
+Every six hours a read-only workflow fetches the published database.
+It saves the database and metadata together under their SHA-256 digests.
+A download with an identical or older publication time cannot replace
+a newer snapshot. A cache miss still permits a fresh publisher download.
+
+The scan selects the newest usable snapshot. Close to expiry or during
+a publisher outage, all three images must also pass Grype against an
+independent database less than 24 hours old. Trivy still checks secrets,
+packages and vulnerabilities. The grace period ends at the earlier of
+72 hours after publication or 48 hours after the original next update.
+The checks reserve an hour for signing and verification. A missing,
+expired or mismatched secondary report stops a fallback release.
+Neither copying a database nor downloading it again resets its age.
+
 No application job signs or approves a release. These remain development
 artifacts until the independent authority verifies the complete source,
 build isolation, inventories, scans and exact release identity. A signed

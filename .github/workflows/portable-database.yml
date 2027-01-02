@@ -1,0 +1,110 @@
+name: Refresh the portable Trivy database
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portable-database
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: >-
+      github.repository_id == '1205004484' &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Restore the last published Trivy database if available
+        id: database
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/teleagent-vulndb/db/trivy.db
+            ${{ runner.temp }}/teleagent-vulndb/db/metadata.json
+          key: ta-db-v1-latest
+          restore-keys: ta-db-v1-
+          fail-on-cache-miss: false
+      - name: Fetch from the publisher into an empty cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 "$RUNNER_TEMP/trivy-download"
+          cd "$RUNNER_TEMP/trivy-download"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 3 --max-time 180 --output trivy.tar.gz \
+            https://github.com/aquasecurity/trivy/releases/download/v0.72.0/trivy_0.72.0_Linux-64bit.tar.gz
+          echo 'bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea  trivy.tar.gz' | sha256sum --check
+          tar -xOzf trivy.tar.gz trivy > trivy
+          echo '0e69edd134a3c338baa1a6806920773615d682b18cbc6a0cba2a3b658ef9b63e  trivy' | sha256sum --check
+          chmod 0700 trivy
+          ./trivy image --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2 \
+            --cache-dir "$PWD/cache" --disable-telemetry --skip-check-update --no-progress
+      - name: Keep only newer data within the outage window
+        id: snapshot
+        env:
+          PREVIOUS_KEY: ${{ steps.database.outputs.cache-matched-key }}
+        run: |
+          python3 -I -B - <<'PY'
+          import hashlib, json, os, stat
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+
+          root = Path(os.environ['RUNNER_TEMP'])
+          current = root / 'teleagent-vulndb/db'
+          candidate = root / 'trivy-download/cache/db'
+          now = datetime.now(timezone.utc)
+          names = ('trivy.db', 'metadata.json')
+
+          def snapshot(folder):
+              hashes = []
+              for name, limit in zip(names, (4 * 1024**3, 4096)):
+                  path = folder / name
+                  info = path.lstat()
+                  if path.resolve() != path or not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+                      raise SystemExit('Invalid database file')
+                  with path.open('rb') as data:
+                      hashes.append(hashlib.file_digest(data, 'sha256').hexdigest())
+              meta = json.loads((folder / 'metadata.json').read_bytes())
+              if set(meta) != {'Version', 'UpdatedAt', 'NextUpdate', 'DownloadedAt'}:
+                  raise SystemExit('Unexpected database metadata fields')
+              updated, expires, downloaded = (
+                  datetime.fromisoformat(meta[k]) for k in ('UpdatedAt', 'NextUpdate', 'DownloadedAt'))
+              if meta['Version'] != 2 or not (updated <= downloaded <= now and updated < expires):
+                  raise SystemExit('Invalid Trivy database metadata')
+              return updated, expires, 'ta-db-v1-' + '-'.join(hashes)
+
+          updated, expires, key = snapshot(candidate)
+          if now - updated >= timedelta(hours=72) or now - expires >= timedelta(hours=48):
+              raise SystemExit('Published database outside the outage window')
+          previous = os.environ['PREVIOUS_KEY']
+          if previous:
+              last, _, expected = snapshot(current)
+              if expected != previous:
+                  raise SystemExit('Restored database does not match its key')
+              # A later DownloadedAt alone must never replace a useful snapshot.
+              if updated <= last:
+                  print('Keeping the existing database at', last)
+                  raise SystemExit(0)
+
+          if current.resolve() != current:
+              raise SystemExit('Unexpected cache directory')
+          current.mkdir(mode=0o700, parents=True, exist_ok=True)
+          for name in names:
+              (candidate / name).replace(current / name)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('key=' + key, file=out)
+          print('Caching database published at', updated, 'next update', expires)
+          PY
+      - name: Save the two verified database files under their content hashes
+        if: steps.snapshot.outputs.key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/teleagent-vulndb/db/trivy.db
+            ${{ runner.temp }}/teleagent-vulndb/db/metadata.json
+          key: ${{ steps.snapshot.outputs.key }}
