@@ -522,6 +522,68 @@ test('Claude reads first from the bounded file head and previous from the tail',
 });
 
 
+test('Claude can read replies across tool activity without speaking tool output or other sessions', async t => {
+  const f = await claudeFixture(t);
+  fs.writeFileSync(f.filename, JSON.stringify({ ...f.record, status: 'busy' }));
+  const logs = path.join(f.root, 'projects', f.root.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(logs, { recursive: true });
+  const file = path.join(logs, `${SESSION}.jsonl`);
+  const record = (type, content, fields = {}) => JSON.stringify({
+    type, sessionId: SESSION, message: { content }, ...fields,
+  });
+  const messageId = crypto.randomUUID();
+  const reply = record('assistant', [{ type: 'text', text: 'Progress 🌱 token=hidden' }]);
+  const noise = [
+    record('assistant', [{ type: 'tool_use', input: 'TOOL' }]),
+    record('assistant', 'SIDECHAIN', { isSidechain: true }),
+    record('assistant', 'META', { isMeta: true }),
+    record('assistant', 'FOREIGN', { sessionId: crypto.randomUUID() }),
+    record('user', [{ type: 'tool_result', content: 'TOOL' }]),
+  ].join('\n');
+  // Split a multibyte character across two backwards reads, behind over a MiB of tool data.
+  const suffix = reply.slice(reply.indexOf('🌱')) + '\n' + noise;
+  const padding = 'x'.repeat(5 * 256 * 1024 + 2 - Buffer.byteLength(suffix));
+  fs.writeFileSync(file, [
+    record('assistant', 'Previous answer.'),
+    record('user', 'Update me.', { isMeta: true, origin: { kind: 'peer', msg_id: messageId } }),
+    reply, noise.replace('TOOL', 'TOOL' + padding),
+  ].join('\n'), { mode: 0o600 });
+  const select = index => f.client.history(SESSION, null, { anchor: 'end', index, role: 'assistant' });
+  const expected = { role: 'assistant', text: 'Progress 🌱 token=[REDACTED]', clipped: false };
+  assert.deepEqual(select(1).selectedMessage, expected);
+  assert.equal(select(2).selectedMessage.text, 'Previous answer.');
+  assert.equal(select(3).selectionUnavailable, true);
+  const tracked = () => f.client.history(SESSION, { messageId }).latestTurn;
+  assert.deepEqual(tracked(), { status: 'inProgress', reply: expected });
+  assert.deepEqual(f.client.history(SESSION).latestTurn, tracked());
+  assert.equal(f.client.history(SESSION, { messageId: crypto.randomUUID() }).latestTurn.reply, null);
+  fs.appendFileSync(file, '\n' + record('user', 'A different request.'));
+  assert.equal(tracked().reply, null);
+  assert.equal(f.client.history(SESSION).latestTurn.reply, null);
+  assert.equal(f.received.length, 0);
+});
+
+test('Claude stops at the tail budget and ignores a partial leading record', async t => {
+  const f = await claudeFixture(t);
+  const logs = path.join(f.root, 'projects', f.root.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(logs, { recursive: true });
+  const file = path.join(logs, `${SESSION}.jsonl`);
+  const reply = JSON.stringify({ type: 'assistant', sessionId: SESSION, message: { content: 'Earlier' } });
+  // Bytes at the boundary resemble a valid message but are inside a line.
+  const tool = data => JSON.stringify({ type: 'progress', data });
+  const padding = 'x'.repeat(4 * 1024 * 1024 - Buffer.byteLength(reply + '\n' + tool('')));
+  fs.writeFileSync(file, reply + '\nfragment' + reply + '\n' + tool(padding), { mode: 0o600 });
+  const select = anchor => f.client.history(SESSION, null, { anchor, index: 1, role: 'assistant' });
+  assert.equal(select('start').selectedMessage.text, 'Earlier');
+  const recent = select('end');
+  assert.equal(recent.selectionUnavailable, true);
+  assert.equal(recent.limited, true);
+  assert.equal(f.client.history(SESSION).latestTurn.reply, null);
+  fs.writeFileSync(file, reply + '\n' + '{}\n'.repeat(16_384));
+  assert.equal(select('end').selectionUnavailable, true);
+  assert.equal(select('end').limited, true);
+});
+
 test('historical user display removes only a trailing operation marker without altering native evidence', () => {
   const {boundedMessages} = require('../owner-session-history');
   const marker = '[teleagent-operation:job_' + 'a'.repeat(64) + ']';
